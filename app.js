@@ -1,7 +1,7 @@
 /* ==========================================================================
    JARVIS PWA — app.js
-   Файл 7/7
-   Ядро логики: роутинг, рендеринг, интеграция с Gemini API,
+   Файл 7/7 (обновлён: мультипровайдерный ИИ, включая Яндекс и MWS Cloud)
+   Ядро логики: роутинг, рендеринг, реестр из 8 ИИ-провайдеров,
    офлайн-парсер, голос, камера, бэкап, сервис-воркер.
    Публичных глобалов не создаёт (IIFE).
    ========================================================================== */
@@ -62,8 +62,16 @@
     DOM.wikiList = $('wiki-list');
     DOM.ideasList = $('ideas-list');
 
+    DOM.selectProvider = $('select-provider');
+    DOM.providerHint = $('provider-hint');
     DOM.inputApiKey = $('input-api-key');
+    DOM.keyHint = $('key-hint');
+    DOM.inputFolderId = $('input-folder-id');
+    DOM.fieldFolderId = $('field-folder-id');
+    DOM.inputProjectId = $('input-project-id');
+    DOM.fieldProjectId = $('field-project-id');
     DOM.selectModel = $('select-model');
+    DOM.modelHint = $('model-hint');
     DOM.inputSystemPrompt = $('input-system-prompt');
     DOM.selectVoice = $('select-voice');
     DOM.toggleAnonymize = $('toggle-anonymize');
@@ -255,8 +263,8 @@
     window.JarvisAudio.setVoiceEnabled(state.settings.voiceEnabled !== false);
     window.JarvisAudio.speech.setVoice(state.settings.voiceURI || '');
 
-    if (DOM.inputApiKey) DOM.inputApiKey.value = state.settings.apiKey || '';
-    if (DOM.selectModel) DOM.selectModel.value = state.settings.model || 'gemini-2.5-flash';
+    populateProviderSelect();
+
     if (DOM.inputSystemPrompt) DOM.inputSystemPrompt.value = state.settings.systemPrompt || '';
     if (DOM.toggleAnonymize) DOM.toggleAnonymize.checked = state.settings.anonymize !== false;
     if (DOM.togglePowersave) DOM.togglePowersave.checked = !!state.settings.powerSave;
@@ -280,22 +288,40 @@
   }
 
   async function saveSettingsFromForm() {
-    if (!DOM.inputApiKey) return;
-    const newSettings = {
+    const providerId = DOM.selectProvider.value;
+    const provider = AI_PROVIDERS[providerId];
+    if (!provider) return;
+
+    if (!state.settings.providers) state.settings.providers = {};
+
+    const pSettings = {
       apiKey: (DOM.inputApiKey.value || '').trim(),
-      model: DOM.selectModel.value,
+      model: DOM.selectModel.value || provider.models[0]
+    };
+    if (provider.requiresFolderId) {
+      pSettings.folderId = (DOM.inputFolderId.value || '').trim();
+    }
+    if (provider.requiresProjectId) {
+      pSettings.projectId = (DOM.inputProjectId.value || '').trim();
+    }
+
+    state.settings.providers[providerId] = pSettings;
+
+    const newSettings = Object.assign({}, state.settings, {
+      activeProvider: providerId,
       systemPrompt: DOM.inputSystemPrompt.value || '',
       voiceURI: DOM.selectVoice.value || '',
       anonymize: !!DOM.toggleAnonymize.checked,
       powerSave: !!DOM.togglePowersave.checked,
       voiceEnabled: state.settings.voiceEnabled !== false
-    };
+    });
+
     state.settings = await window.JarvisStorage.saveSettings(newSettings);
     window.JarvisAudio.speech.setVoice(state.settings.voiceURI);
     applySettings();
     window.JarvisAudio.success();
     toast('Настройки сохранены', 'success');
-    log('info', 'Настройки обновлены');
+    log('info', 'Настройки обновлены: ' + provider.label + ' / ' + pSettings.model);
   }
 
   /* ------------------------------------------------------------------------
@@ -1075,40 +1101,354 @@
   }
 
   /* ------------------------------------------------------------------------
-     17. GEMINI API
+     17. РЕЕСТР ИИ-ПРОВАЙДЕРОВ И ЕДИНЫЙ ВЫЗОВ
      ------------------------------------------------------------------------ */
 
-  async function callGemini(prompt, imageBase64, imageMime) {
-    if (!state.settings || !state.settings.apiKey) {
-      throw new Error('NO_API_KEY');
-    }
-
-    const model = state.settings.model || 'gemini-2.5-flash';
-    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
-      encodeURIComponent(model) + ':generateContent?key=' +
-      encodeURIComponent(state.settings.apiKey);
-
-    const parts = [{ text: prompt }];
-    if (imageBase64) {
-      parts.push({
-        inline_data: {
-          mime_type: imageMime || 'image/jpeg',
-          data: imageBase64
-        }
-      });
-    }
-
-    const body = {
-      contents: [{ role: 'user', parts: parts }],
-      systemInstruction: {
-        parts: [{ text: state.settings.systemPrompt || '' }]
+  const AI_PROVIDERS = {
+    deepseek: {
+      id: 'deepseek',
+      label: 'DeepSeek',
+      keyPlaceholder: 'sk-...',
+      keyHint: 'platform.deepseek.com/api_keys',
+      description: 'DeepSeek. Быстро и дёшево. Без изображений.',
+      models: ['deepseek-chat', 'deepseek-reasoner'],
+      supportsVision: false,
+      noKey: false,
+      requiresFolderId: false,
+      requiresProjectId: false,
+      buildRequest: function (prompt, img, mime, o) {
+        const messages = [];
+        if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
+        messages.push({ role: 'user', content: prompt });
+        return {
+          url: 'https://api.deepseek.com/chat/completions',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + o.apiKey
+          },
+          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7, stream: false }
+        };
+      },
+      parseResponse: function (data) {
+        const c = data && data.choices;
+        if (!c || !c.length) throw new Error('NO_CHOICES');
+        return (c[0].message && c[0].message.content) || '';
       }
-    };
+    },
 
-    const res = await fetch(url, {
+    gemini: {
+      id: 'gemini',
+      label: 'Google Gemini',
+      keyPlaceholder: 'AIza...',
+      keyHint: 'aistudio.google.com/apikey',
+      description: 'Google Gemini. Есть бесплатный тариф, поддерживает изображения.',
+      models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-flash'],
+      supportsVision: true,
+      noKey: false,
+      requiresFolderId: false,
+      requiresProjectId: false,
+      buildRequest: function (prompt, img, mime, o) {
+        const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+          encodeURIComponent(o.model) + ':generateContent?key=' +
+          encodeURIComponent(o.apiKey);
+        const parts = [];
+        if (img) parts.push({ inline_data: { mime_type: mime || 'image/jpeg', data: img } });
+        parts.push({ text: prompt });
+        return {
+          url: url,
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            contents: [{ role: 'user', parts: parts }],
+            systemInstruction: { parts: [{ text: o.systemPrompt || '' }] }
+          }
+        };
+      },
+      parseResponse: function (data) {
+        const c = data && data.candidates;
+        if (!c || !c.length) throw new Error('NO_CANDIDATES');
+        const parts = (c[0].content && c[0].content.parts) || [];
+        return parts.map(function (p) { return p.text || ''; }).filter(Boolean).join('\n');
+      }
+    },
+
+    claude: {
+      id: 'claude',
+      label: 'Anthropic Claude',
+      keyPlaceholder: 'sk-ant-...',
+      keyHint: 'console.anthropic.com',
+      description: 'Claude от Anthropic. Сильные рассуждения, поддерживает изображения.',
+      models: ['claude-sonnet-4-5', 'claude-opus-4-5', 'claude-haiku-4-5'],
+      supportsVision: true,
+      noKey: false,
+      requiresFolderId: false,
+      requiresProjectId: false,
+      buildRequest: function (prompt, img, mime, o) {
+        const content = [];
+        if (img) content.push({
+          type: 'image',
+          source: { type: 'base64', media_type: mime || 'image/jpeg', data: img }
+        });
+        content.push({ type: 'text', text: prompt });
+        return {
+          url: 'https://api.anthropic.com/v1/messages',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': o.apiKey,
+            'anthropic-version': '2023-06-01',
+            'anthropic-dangerous-direct-browser-access': 'true'
+          },
+          body: {
+            model: o.model,
+            max_tokens: 2048,
+            system: o.systemPrompt || '',
+            messages: [{ role: 'user', content: content }]
+          }
+        };
+      },
+      parseResponse: function (data) {
+        const c = (data && data.content) || [];
+        return c.map(function (p) { return p.text || ''; }).filter(Boolean).join('\n');
+      }
+    },
+
+    openai: {
+      id: 'openai',
+      label: 'OpenAI GPT',
+      keyPlaceholder: 'sk-...',
+      keyHint: 'platform.openai.com/api-keys',
+      description: 'OpenAI GPT-4o / GPT-4o-mini. Поддерживает изображения.',
+      models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4-turbo'],
+      supportsVision: true,
+      noKey: false,
+      requiresFolderId: false,
+      requiresProjectId: false,
+      buildRequest: function (prompt, img, mime, o) {
+        const messages = [];
+        if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
+        const userContent = [];
+        if (img) userContent.push({
+          type: 'image_url',
+          image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img }
+        });
+        userContent.push({ type: 'text', text: prompt });
+        messages.push({
+          role: 'user',
+          content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent
+        });
+        return {
+          url: 'https://api.openai.com/v1/chat/completions',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + o.apiKey
+          },
+          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 }
+        };
+      },
+      parseResponse: function (data) {
+        const c = data && data.choices;
+        if (!c || !c.length) throw new Error('NO_CHOICES');
+        return (c[0].message && c[0].message.content) || '';
+      }
+    },
+
+    openrouter: {
+      id: 'openrouter',
+      label: 'OpenRouter',
+      keyPlaceholder: 'sk-or-...',
+      keyHint: 'openrouter.ai/keys',
+      description: 'Один ключ — десятки моделей (Claude, GPT, Gemini, DeepSeek...).',
+      models: [
+        'anthropic/claude-sonnet-4',
+        'openai/gpt-4o-mini',
+        'google/gemini-2.5-flash',
+        'deepseek/deepseek-chat',
+        'meta-llama/llama-3.3-70b-instruct'
+      ],
+      supportsVision: true,
+      noKey: false,
+      requiresFolderId: false,
+      requiresProjectId: false,
+      buildRequest: function (prompt, img, mime, o) {
+        const messages = [];
+        if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
+        const userContent = [];
+        if (img) userContent.push({
+          type: 'image_url',
+          image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img }
+        });
+        userContent.push({ type: 'text', text: prompt });
+        messages.push({
+          role: 'user',
+          content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent
+        });
+        return {
+          url: 'https://openrouter.ai/api/v1/chat/completions',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + o.apiKey,
+            'HTTP-Referer': 'https://jarvis.local',
+            'X-Title': 'Jarvis PWA'
+          },
+          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 }
+        };
+      },
+      parseResponse: function (data) {
+        const c = data && data.choices;
+        if (!c || !c.length) throw new Error('NO_CHOICES');
+        return (c[0].message && c[0].message.content) || '';
+      }
+    },
+
+    ollama: {
+      id: 'ollama',
+      label: 'Ollama (локально)',
+      keyPlaceholder: 'Ключ не нужен',
+      keyHint: 'ollama.com → ollama serve → ollama pull llama3.2',
+      description: 'Локальный сервер Ollama. Работает без интернета, ключ не нужен.',
+      models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma2', 'llava'],
+      supportsVision: false,
+      noKey: true,
+      requiresFolderId: false,
+      requiresProjectId: false,
+      buildRequest: function (prompt, img, mime, o) {
+        const messages = [];
+        if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
+        messages.push({ role: 'user', content: prompt });
+        return {
+          url: 'http://localhost:11434/v1/chat/completions',
+          headers: { 'Content-Type': 'application/json' },
+          body: { model: o.model, messages: messages, stream: false }
+        };
+      },
+      parseResponse: function (data) {
+        const c = data && data.choices;
+        if (!c || !c.length) throw new Error('NO_CHOICES');
+        return (c[0].message && c[0].message.content) || '';
+      }
+    },
+
+    yandex: {
+      id: 'yandex',
+      label: 'Яндекс (Yandex AI Studio)',
+      keyPlaceholder: 'AQVN...',
+      keyHint: 'console.yandex.cloud → каталог → сервисные аккаунты → API-ключ',
+      description: 'YandexGPT 5 / gpt-oss. OpenAI-совместимый API, нужен folder_id.',
+      models: [
+        'yandexgpt-5-pro/latest',
+        'yandexgpt-5-lite/latest',
+        'yandexgpt-4-turbo/latest',
+        'yandexgpt-4/latest',
+        'yandexgpt-lite/latest',
+        'gpt-oss-20b/latest'
+      ],
+      supportsVision: false,
+      noKey: false,
+      requiresFolderId: true,
+      requiresProjectId: false,
+      buildRequest: function (prompt, img, mime, o) {
+        /* Yandex: model URI = gpt://<folder_id>/<model_name>/<version> */
+        const modelUri = 'gpt://' + o.folderId + '/' + o.model;
+        const messages = [];
+        if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
+        messages.push({ role: 'user', content: prompt });
+        return {
+          url: 'https://llm.api.cloud.yandex.net/v1/chat/completions',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Api-Key ' + o.apiKey,
+            'X-Folder-ID': o.folderId
+          },
+          body: {
+            model: modelUri,
+            messages: messages,
+            max_tokens: 2048,
+            temperature: 0.7
+          }
+        };
+      },
+      parseResponse: function (data) {
+        const c = data && data.choices;
+        if (!c || !c.length) throw new Error('NO_CHOICES');
+        return (c[0].message && c[0].message.content) || '';
+      }
+    },
+
+    mws: {
+      id: 'mws',
+      label: 'MWS Cloud (GPT Model Hub)',
+      keyPlaceholder: 'sk-...',
+      keyHint: 'mws.ru → GPT Model Hub → API-ключ',
+      description: 'MWS Cloud GPT Model Hub. Open-source модели (Qwen, GPT-OSS). Нужен project_id.',
+      models: [
+        'qwen3.6-35b-a3b',
+        'qwen3-32b',
+        'qwen3-coder-480b',
+        'gpt-oss-120b',
+        'gpt-oss-20b',
+        'deepseek-r1-distill-qwen-32b'
+      ],
+      supportsVision: false,
+      noKey: false,
+      requiresFolderId: false,
+      requiresProjectId: true,
+      buildRequest: function (prompt, img, mime, o) {
+        const url = 'https://gpt.mwsapis.ru/projects/' +
+          encodeURIComponent(o.projectId) +
+          '/openai/v1/chat/completions';
+        const messages = [];
+        if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
+        messages.push({ role: 'user', content: prompt });
+        return {
+          url: url,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + o.apiKey
+          },
+          body: {
+            model: o.model,
+            messages: messages,
+            max_tokens: 2048,
+            temperature: 0.7
+          }
+        };
+      },
+      parseResponse: function (data) {
+        const c = data && data.choices;
+        if (!c || !c.length) throw new Error('NO_CHOICES');
+        return (c[0].message && c[0].message.content) || '';
+      }
+    }
+  };
+
+  async function callAI(prompt, imageBase64, imageMime) {
+    const settings = state.settings;
+    const providerId = settings.activeProvider || 'deepseek';
+    const provider = AI_PROVIDERS[providerId];
+    if (!provider) throw new Error('UNKNOWN_PROVIDER: ' + providerId);
+
+    const pSettings = (settings.providers && settings.providers[providerId]) || {};
+    const apiKey = (pSettings.apiKey || '').trim();
+    const model = (pSettings.model || provider.models[0] || '').trim();
+    const folderId = (pSettings.folderId || '').trim();
+    const projectId = (pSettings.projectId || '').trim();
+
+    if (!apiKey && !provider.noKey) throw new Error('NO_API_KEY');
+    if (provider.requiresFolderId && !folderId) throw new Error('NO_FOLDER_ID');
+    if (provider.requiresProjectId && !projectId) throw new Error('NO_PROJECT_ID');
+    if (imageBase64 && !provider.supportsVision) throw new Error('VISION_NOT_SUPPORTED');
+
+    const req = provider.buildRequest(prompt, imageBase64, imageMime, {
+      apiKey: apiKey,
+      model: model,
+      systemPrompt: settings.systemPrompt || '',
+      folderId: folderId,
+      projectId: projectId
+    });
+
+    const res = await fetch(req.url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      headers: req.headers,
+      body: JSON.stringify(req.body)
     });
 
     if (!res.ok) {
@@ -1118,19 +1458,13 @@
     }
 
     const data = await res.json();
-    const candidates = data && data.candidates ? data.candidates : [];
-    if (!candidates.length) throw new Error('NO_CANDIDATES');
-
-    const content = candidates[0].content && candidates[0].content.parts
-      ? candidates[0].content.parts : [];
-
-    const text = content.map(function (p) { return p.text || ''; }).filter(Boolean).join('\n');
+    const text = provider.parseResponse(data);
     if (!text) throw new Error('EMPTY_RESPONSE');
     return text;
   }
 
-  async function callGeminiStructured(prompt) {
-    const text = await callGemini(prompt);
+  async function callAIStructured(prompt) {
+    const text = await callAI(prompt);
     let cleaned = text.trim();
     cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
     try {
@@ -1142,6 +1476,115 @@
       }
       throw new Error('INVALID_JSON');
     }
+  }
+
+  function hasActiveProviderKey() {
+    const providerId = state.settings.activeProvider || 'deepseek';
+    const provider = AI_PROVIDERS[providerId];
+    if (!provider) return false;
+    const p = (state.settings.providers && state.settings.providers[providerId]) || {};
+    if (provider.noKey) return true;
+    if (!(p.apiKey || '').trim()) return false;
+    if (provider.requiresFolderId && !(p.folderId || '').trim()) return false;
+    if (provider.requiresProjectId && !(p.projectId || '').trim()) return false;
+    return true;
+  }
+
+  function activeProviderSupportsVision() {
+    const providerId = state.settings.activeProvider || 'deepseek';
+    const provider = AI_PROVIDERS[providerId];
+    return !!(provider && provider.supportsVision);
+  }
+
+  function populateProviderSelect() {
+    if (!DOM.selectProvider) return;
+    DOM.selectProvider.innerHTML = '';
+    Object.keys(AI_PROVIDERS).forEach(function (id) {
+      const p = AI_PROVIDERS[id];
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = p.label;
+      DOM.selectProvider.appendChild(opt);
+    });
+    DOM.selectProvider.value = state.settings.activeProvider || 'deepseek';
+    fillProviderUI();
+  }
+
+  function fillProviderUI() {
+    const providerId = DOM.selectProvider.value;
+    const provider = AI_PROVIDERS[providerId];
+    if (!provider) return;
+
+    if (!state.settings.providers) state.settings.providers = {};
+    if (!state.settings.providers[providerId]) state.settings.providers[providerId] = {};
+    const p = state.settings.providers[providerId];
+
+    DOM.providerHint.textContent = provider.description || '';
+
+    DOM.inputApiKey.value = p.apiKey || '';
+    DOM.inputApiKey.placeholder = provider.keyPlaceholder || 'sk-...';
+    DOM.inputApiKey.disabled = !!provider.noKey;
+    DOM.keyHint.textContent = provider.keyHint || '';
+
+    if (DOM.fieldFolderId) {
+      DOM.fieldFolderId.style.display = provider.requiresFolderId ? '' : 'none';
+    }
+    if (DOM.inputFolderId) {
+      DOM.inputFolderId.value = p.folderId || '';
+    }
+
+    if (DOM.fieldProjectId) {
+      DOM.fieldProjectId.style.display = provider.requiresProjectId ? '' : 'none';
+    }
+    if (DOM.inputProjectId) {
+      DOM.inputProjectId.value = p.projectId || '';
+    }
+
+    DOM.selectModel.innerHTML = '';
+    let modelFound = false;
+    provider.models.forEach(function (m) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      if (m === p.model) modelFound = true;
+      DOM.selectModel.appendChild(opt);
+    });
+    if (p.model && !modelFound) {
+      const opt = document.createElement('option');
+      opt.value = p.model;
+      opt.textContent = p.model + ' (сохранённая)';
+      DOM.selectModel.appendChild(opt);
+    }
+    DOM.selectModel.value = p.model || provider.models[0] || '';
+
+    let hint = provider.supportsVision
+      ? '✓ Поддерживает изображения'
+      : '✗ Без изображений — фото уйдёт в офлайн-парсер';
+    if (provider.requiresFolderId) hint += ' · Требуется Folder ID';
+    if (provider.requiresProjectId) hint += ' · Требуется Project ID';
+    DOM.modelHint.textContent = hint;
+  }
+
+  function handleProviderChange() {
+    const oldProviderId = state.settings.activeProvider;
+    const oldProvider = AI_PROVIDERS[oldProviderId];
+    if (oldProviderId && oldProvider) {
+      if (!state.settings.providers) state.settings.providers = {};
+      const pSettings = {
+        apiKey: (DOM.inputApiKey.value || '').trim(),
+        model: DOM.selectModel.value
+      };
+      if (oldProvider.requiresFolderId) {
+        pSettings.folderId = (DOM.inputFolderId.value || '').trim();
+      }
+      if (oldProvider.requiresProjectId) {
+        pSettings.projectId = (DOM.inputProjectId.value || '').trim();
+      }
+      state.settings.providers[oldProviderId] = pSettings;
+    }
+    state.settings.activeProvider = DOM.selectProvider.value;
+    fillProviderUI();
+    window.JarvisAudio.tabSwitch();
   }
 
   /* ------------------------------------------------------------------------
@@ -1251,7 +1694,6 @@
       const title = String(item.title).trim();
       if (!title) continue;
 
-      /* Явное обновление по existingId */
       if (item.action === 'update' && item.existingId) {
         const existing = existingTasks.find(function (t) { return t.id === item.existingId; });
         if (existing) {
@@ -1266,7 +1708,6 @@
         }
       }
 
-      /* Нечёткое сопоставление по названию */
       const matched = existingTasks.find(function (t) {
         return similarity((t.title || '').toLowerCase(), title.toLowerCase()) > 0.6;
       });
@@ -1340,7 +1781,10 @@
     let parsed = null;
 
     try {
-      if (state.settings.apiKey && navigator.onLine && (processedText || imageBase64)) {
+      const activeId = state.settings.activeProvider || 'deepseek';
+      const isLocalProvider = activeId === 'ollama';
+
+      if (hasActiveProviderKey() && (navigator.onLine || isLocalProvider) && (processedText || imageBase64)) {
         try {
           const existingTasks = await window.JarvisStorage.getAll('tasks');
           const existingProjects = await window.JarvisStorage.getAll('projects');
@@ -1359,11 +1803,16 @@
             return { id: p.id, name: p.name };
           });
 
+          const visionOk = !imageBase64 || activeProviderSupportsVision();
+          const useImage = imageBase64 && visionOk ? imageBase64 : null;
+
           let prompt =
             'Ты — Jarvis. Пользователь ввёл:\n"' + processedText + '"\n\n';
 
-          if (imageBase64) {
+          if (useImage) {
             prompt += 'Также приложено изображение. Проанализируй его содержимое и извлеки задачи/события.\n\n';
+          } else if (imageBase64 && !visionOk) {
+            prompt += '(Изображение приложено, но текущий провайдер его не обрабатывает — работай только с текстом.)\n\n';
           }
 
           prompt +=
@@ -1388,12 +1837,8 @@
             '  "reply": "краткий ответ пользователю (1-2 предложения)"\n' +
             '}';
 
-          const textPrompt = imageBase64
-            ? prompt
-            : prompt + '\n\nВерни ТОЛЬКО валидный JSON без markdown-обёртки, без пояснений.';
-
-          if (imageBase64) {
-            const raw = await callGemini(textPrompt, imageBase64, imageMime);
+          if (useImage) {
+            const raw = await callAI(prompt, useImage, imageMime);
             let cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
             try {
               parsed = JSON.parse(cleaned);
@@ -1402,7 +1847,7 @@
               if (match) parsed = JSON.parse(match[0]);
             }
           } else {
-            parsed = await callGeminiStructured(textPrompt);
+            parsed = await callAIStructured(prompt + '\n\nВерни ТОЛЬКО валидный JSON без markdown-обёртки, без пояснений.');
           }
         } catch (aiErr) {
           log('warn', 'AI не сработал (' + aiErr.message + '), перехожу на офлайн-парсер');
@@ -1844,6 +2289,7 @@
       if (e.target === DOM.modalInput) closeModal();
     });
 
+    DOM.selectProvider.addEventListener('change', handleProviderChange);
     DOM.btnSaveSettings.addEventListener('click', saveSettingsFromForm);
 
     DOM.selectVoice.addEventListener('change', function () {
