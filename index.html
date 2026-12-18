@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=5.0, user-scalable=yes">
   <meta name="theme-color" content="#050809">
-  <meta name="description" content="Jarvis — автономный тактический HUD-ассистент. PWA с голосовым управлением, локальной базой данных и интеграцией с Google Gemini API.">
+  <meta name="description" content="Jarvis — автономный тактический HUD-ассистент. PWA с голосовым управлением, локальной базой данных и интеграцией с ИИ-провайдерами (DeepSeek, Gemini, Claude, OpenAI, OpenRouter, Ollama, Яндекс, MWS Cloud).">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -225,18 +225,33 @@
           <h2 class="section-title">Мозги и API</h2>
 
           <div class="form-group">
-            <label for="input-api-key">Ключ Gemini API</label>
-            <input type="password" id="input-api-key" placeholder="AIza..." autocomplete="off" spellcheck="false">
+            <label for="select-provider">Провайдер ИИ</label>
+            <select id="select-provider"></select>
+            <p class="hint" id="provider-hint"></p>
+          </div>
+
+          <div class="form-group">
+            <label for="input-api-key">API-ключ</label>
+            <input type="password" id="input-api-key" placeholder="sk-..." autocomplete="off" spellcheck="false">
+            <p class="hint" id="key-hint"></p>
+          </div>
+
+          <div class="form-group" id="field-folder-id" style="display:none">
+            <label for="input-folder-id">Folder ID (каталог Yandex Cloud)</label>
+            <input type="text" id="input-folder-id" placeholder="b1g... (обязательно для Яндекс)" autocomplete="off" spellcheck="false">
+            <p class="hint">Идентификатор каталога в Yandex Cloud. Модель указывайте без префикса — он подставится автоматически.</p>
+          </div>
+
+          <div class="form-group" id="field-project-id" style="display:none">
+            <label for="input-project-id">Project ID (MWS Cloud)</label>
+            <input type="text" id="input-project-id" placeholder="proj-... (обязательно для MWS)" autocomplete="off" spellcheck="false">
+            <p class="hint">Идентификатор проекта из личного кабинета MWS Cloud.</p>
           </div>
 
           <div class="form-group">
             <label for="select-model">Модель</label>
-            <select id="select-model">
-              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-              <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-              <option value="gemini-1.5-flash">gemini-1.5-flash</option>
-            </select>
+            <select id="select-model"></select>
+            <p class="hint" id="model-hint"></p>
           </div>
 
           <div class="form-group">
