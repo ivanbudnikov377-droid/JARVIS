@@ -1,16 +1,11 @@
 /* ==========================================================================
    JARVIS PWA — Service Worker
-   Файл 2/7 (обновлён: BYPASS_HOSTS под 8 ИИ-провайдеров)
+   Файл 2/7 (актуальная версия: v1.4.0)
    Назначение:
-     - Офлайн-кэширование всех ресурсов приложения (App Shell).
-     - Стратегия: cache-first для статики, network-first для навигации.
-     - Запросы к ИИ-провайдерам (Gemini, Claude, OpenAI, DeepSeek,
-       OpenRouter, Яндекс, MWS Cloud, Ollama) НЕ кэшируются;
-       при отсутствии сети возвращается корректный JSON-фолбэк,
-       чтобы приложение не падало и переходило на офлайн-парсер.
-     - Безопасная работа при запуске через file:// (SW не регистрируется,
-       но код не бросает исключений).
-     - Автоочистка устаревших кэшей при обновлении версии.
+     - Офлайн-кэширование App Shell (включая иконки).
+     - network-only для 8 ИИ-провайдеров + JSON-фолбэк при offline.
+     - network-first для навигации, cache-first + SWR для статики.
+     - Автоочистка старых кэшей при обновлении версии.
    ========================================================================== */
 
 'use strict';
@@ -19,11 +14,11 @@
    1. КОНСТАНТЫ
    -------------------------------------------------------------------------- */
 
-const SW_VERSION = 'jarvis-v1.1.0';
+const SW_VERSION = 'jarvis-v1.4.0';
 const STATIC_CACHE = `${SW_VERSION}-static`;
 const RUNTIME_CACHE = `${SW_VERSION}-runtime`;
 
-/* Список файлов App Shell — кэшируются при установке. */
+/* App Shell — кэшируется при установке. */
 const APP_SHELL = [
   './',
   './index.html',
@@ -51,10 +46,6 @@ const BYPASS_HOSTS = [
    2. УТИЛИТЫ
    -------------------------------------------------------------------------- */
 
-/**
- * Проверка, доступен ли Cache API в текущем контексте.
- * На file:// обычно недоступен — тихо выходим.
- */
 function isCacheAvailable() {
   try {
     return typeof caches !== 'undefined' && caches !== null;
@@ -63,34 +54,18 @@ function isCacheAvailable() {
   }
 }
 
-/**
- * Проверка, нужно ли обойти кэш для данного запроса.
- * @param {Request} request
- * @returns {boolean}
- */
 function shouldBypassCache(request) {
   try {
     const url = new URL(request.url);
-
-    /* Только GET-запросы кэшируем. */
     if (request.method !== 'GET') return true;
-
-    /* Схемы, отличные от http/https. */
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
 
-    /* Внешние ИИ-API — не кэшируем. */
     for (let i = 0; i < BYPASS_HOSTS.length; i++) {
       const host = BYPASS_HOSTS[i];
-      if (url.hostname === host || url.hostname.endsWith('.' + host)) {
-        return true;
-      }
+      if (url.hostname === host || url.hostname.endsWith('.' + host)) return true;
     }
-
-    /* Ollama на localhost / 127.0.0.1 :11434 — не кэшируем. */
     if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1') &&
-        url.port === '11434') {
-      return true;
-    }
+        url.port === '11434') return true;
 
     return false;
   } catch (e) {
@@ -98,34 +73,21 @@ function shouldBypassCache(request) {
   }
 }
 
-/**
- * Проверка, является ли запрос обращением к ИИ-провайдеру.
- * Используется для отдельной ветки обработки (без кэша + JSON-фолбэк).
- * @param {Request} request
- * @returns {boolean}
- */
 function isAIRequest(request) {
   try {
     const url = new URL(request.url);
     for (let i = 0; i < BYPASS_HOSTS.length; i++) {
       const host = BYPASS_HOSTS[i];
-      if (url.hostname === host || url.hostname.endsWith('.' + host)) {
-        return true;
-      }
+      if (url.hostname === host || url.hostname.endsWith('.' + host)) return true;
     }
     if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1') &&
-        url.port === '11434') {
-      return true;
-    }
+        url.port === '11434') return true;
     return false;
   } catch (e) {
     return false;
   }
 }
 
-/**
- * Безопасное логирование.
- */
 function log() {
   try {
     if (typeof console !== 'undefined' && console.log) {
@@ -135,7 +97,7 @@ function log() {
 }
 
 /* --------------------------------------------------------------------------
-   3. УСТАНОВКА — предкэширование App Shell
+   3. УСТАНОВКА
    -------------------------------------------------------------------------- */
 
 self.addEventListener('install', (event) => {
@@ -150,9 +112,6 @@ self.addEventListener('install', (event) => {
     (async () => {
       try {
         const cache = await caches.open(STATIC_CACHE);
-
-        /* Кэшируем каждый файл по отдельности с per-file fallback:
-           если один файл отсутствует — установка не падает. */
         await Promise.all(
           APP_SHELL.map(async (url) => {
             try {
@@ -165,7 +124,6 @@ self.addEventListener('install', (event) => {
             }
           })
         );
-
         log('install: precache complete');
         await self.skipWaiting();
       } catch (err) {
@@ -177,7 +135,7 @@ self.addEventListener('install', (event) => {
 });
 
 /* --------------------------------------------------------------------------
-   4. АКТИВАЦИЯ — очистка старых кэшей + захват клиентов
+   4. АКТИВАЦИЯ
    -------------------------------------------------------------------------- */
 
 self.addEventListener('activate', (event) => {
@@ -211,47 +169,34 @@ self.addEventListener('activate', (event) => {
 });
 
 /* --------------------------------------------------------------------------
-   5. FETCH — стратегии кэширования
+   5. FETCH
    -------------------------------------------------------------------------- */
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
 
-  /* Ветка 1: запросы к ИИ-провайдерам — network-only + JSON-фолбэк. */
   if (isAIRequest(request)) {
     event.respondWith(handleAIRequest(request));
     return;
   }
 
-  /* Ветка 2: прочие запросы, которые не должны кэшироваться. */
   if (shouldBypassCache(request)) {
     return;
   }
 
-  /* Ветка 3: навигация — network-first с фолбэком на index.html. */
   if (request.mode === 'navigate') {
     event.respondWith(handleNavigate(request));
     return;
   }
 
-  /* Ветка 4: статика — cache-first + stale-while-revalidate. */
   event.respondWith(handleStatic(request));
 });
 
-/**
- * Запрос к ИИ-провайдеру: network-only, без кэша.
- * При отсутствии сети или ошибке возвращаем JSON с кодом, чтобы
- * app.js корректно переключился на офлайн-парсер.
- * @param {Request} request
- * @returns {Promise<Response>}
- */
 async function handleAIRequest(request) {
   try {
-    const response = await fetch(request);
-    return response;
+    return await fetch(request);
   } catch (err) {
     log('AI request offline:', request.url);
-
     return new Response(
       JSON.stringify({
         error: 'offline',
@@ -270,15 +215,9 @@ async function handleAIRequest(request) {
   }
 }
 
-/**
- * Навигационный запрос: пробуем сеть, при ошибке — кэшированный index.html.
- * @param {Request} request
- * @returns {Promise<Response>}
- */
 async function handleNavigate(request) {
   try {
     const fresh = await fetch(request);
-
     if (isCacheAvailable() && fresh && fresh.ok) {
       try {
         const cache = await caches.open(STATIC_CACHE);
@@ -294,7 +233,6 @@ async function handleNavigate(request) {
         const cache = await caches.open(STATIC_CACHE);
         const cached = await cache.match('./index.html');
         if (cached) return cached;
-
         const rootCached = await cache.match('./');
         if (rootCached) return rootCached;
       } catch (_) {}
@@ -319,15 +257,9 @@ async function handleNavigate(request) {
   }
 }
 
-/**
- * Статические ресурсы: cache-first, затем сеть с записью в кэш.
- * @param {Request} request
- * @returns {Promise<Response>}
- */
 async function handleStatic(request) {
   const url = request.url;
 
-  /* 1. Статический кэш. */
   if (isCacheAvailable()) {
     try {
       const cache = await caches.open(STATIC_CACHE);
@@ -339,10 +271,8 @@ async function handleStatic(request) {
     } catch (_) {}
   }
 
-  /* 2. Сеть. */
   try {
     const fresh = await fetch(request);
-
     if (isCacheAvailable() && fresh && fresh.ok) {
       try {
         const cache = await caches.open(RUNTIME_CACHE);
@@ -353,7 +283,6 @@ async function handleStatic(request) {
   } catch (err) {
     log('static: network failed', url, err && err.message);
 
-    /* 3. Runtime-кэш. */
     if (isCacheAvailable()) {
       try {
         const runtime = await caches.open(RUNTIME_CACHE);
@@ -368,16 +297,10 @@ async function handleStatic(request) {
       } catch (_) {}
     }
 
-    return new Response('', {
-      status: 504,
-      statusText: 'Offline'
-    });
+    return new Response('', { status: 504, statusText: 'Offline' });
   }
 }
 
-/**
- * Фоновое обновление закэшированного ресурса (stale-while-revalidate).
- */
 function refreshInBackground(request, cache) {
   try {
     fetch(request)
@@ -391,7 +314,7 @@ function refreshInBackground(request, cache) {
 }
 
 /* --------------------------------------------------------------------------
-   6. MESSAGE — управление из приложения
+   6. MESSAGE
    -------------------------------------------------------------------------- */
 
 self.addEventListener('message', (event) => {
