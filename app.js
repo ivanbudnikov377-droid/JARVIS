@@ -1,6 +1,6 @@
 /* ==========================================================================
    JARVIS PWA — app.js
-   Файл 7/7 (обновлён: индикатор API, тест подключения, 6 фиксов)
+   Файл 7/7 (обновлён: добавлены модели Alice AI в провайдер yandex)
    ========================================================================== */
 
 (function () {
@@ -388,7 +388,6 @@
       window.JarvisAudio.success();
       log('info', 'Тест подключения OK: ' + provider.label + ' / ' + pSettings.model);
 
-      /* Обновляем статус (но в storage не сохраняем — пользователь должен нажать "Сохранить") */
       state.apiStatus = { status: 'ok', message: 'Тест OK', key: '' };
       updateApiIndicator();
 
@@ -425,7 +424,6 @@
 
     populateVoiceSelect();
 
-    /* Сброс статуса API, если сменился провайдер или ключ */
     const info = getActiveProviderInfo();
     const currentKey = (info.settings.apiKey || '').trim() + '|' + info.providerId;
     if (state.apiStatus.key !== currentKey) {
@@ -477,7 +475,6 @@
     state.settings = await window.JarvisStorage.saveSettings(newSettings);
     window.JarvisAudio.speech.setVoice(state.settings.voiceURI);
 
-    /* Сброс статуса при смене ключа/провайдера */
     const newKey = (pSettings.apiKey || '') + '|' + providerId;
     if (state.apiStatus.key !== newKey) {
       state.apiStatus = { status: 'unknown', message: '', key: newKey };
@@ -830,7 +827,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     11. КАЛЕНДАРЬ (с добавлением и удалением)
+     11. КАЛЕНДАРЬ
      ------------------------------------------------------------------------ */
 
   async function renderCalendar() {
@@ -1092,7 +1089,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     16. БРИФИНГ (фильтр встреч по живым проектам)
+     16. БРИФИНГ
      ------------------------------------------------------------------------ */
 
   async function openBriefing() {
@@ -1166,7 +1163,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     17. ТРЕВОЖНЫЙ РЕЖИМ (с баннером и автопереходом)
+     17. ТРЕВОЖНЫЙ РЕЖИМ
      ------------------------------------------------------------------------ */
 
   async function toggleAlarm() {
@@ -1181,7 +1178,6 @@
         return !t.done && (t.priority === 'high' || isOverdue(t.deadline) || isDueSoon(t.deadline));
       });
 
-      /* Автопереход на отфильтрованный список */
       switchTab('plan');
       switchSubtab('plan', 'tasks');
 
@@ -1379,8 +1375,10 @@
       id: 'yandex', label: 'Яндекс (Yandex AI Studio)',
       keyPlaceholder: 'AQVN...',
       keyHint: 'console.yandex.cloud → каталог → сервисные аккаунты → API-ключ',
-      description: 'YandexGPT 5 / gpt-oss. OpenAI-совместимый API, нужен folder_id.',
+      description: 'Alice AI LLM, YandexGPT 5, gpt-oss. OpenAI-совместимый API, нужен folder_id.',
       models: [
+        'alice-ai-llm/latest',
+        'alice-ai-llm-flash/latest',
         'yandexgpt-5-pro/latest',
         'yandexgpt-5-lite/latest',
         'yandexgpt-4-turbo/latest',
@@ -1611,7 +1609,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     20. ОФЛАЙН-ПАРСЕР (async, с проектами и встречами)
+     20. ОФЛАЙН-ПАРСЕР
      ------------------------------------------------------------------------ */
 
   function _parseDeadline(line, now) {
@@ -1719,7 +1717,6 @@
     const meetingList = parsed && Array.isArray(parsed.meetings) ? parsed.meetings : [];
     let created = 0, updated = 0;
 
-    /* Встречи */
     for (let i = 0; i < meetingList.length; i++) {
       const m = meetingList[i];
       if (!m || !m.title) continue;
@@ -1744,7 +1741,6 @@
       created++;
     }
 
-    /* Задачи */
     for (let i = 0; i < taskList.length; i++) {
       const item = taskList[i];
       if (!item || !item.title) continue;
@@ -1921,7 +1917,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     23. ГОЛОС (с HTTPS-проверкой, разрешениями, таймаутом)
+     23. ГОЛОС
      ------------------------------------------------------------------------ */
 
   function startVoice() {
@@ -2043,7 +2039,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     24. КАМЕРА + OCR (Tesseract.js)
+     24. КАМЕРА + OCR
      ------------------------------------------------------------------------ */
 
   async function loadTesseract() {
