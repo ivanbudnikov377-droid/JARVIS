@@ -1,9 +1,6 @@
 /* ==========================================================================
    JARVIS PWA — app.js
-   Файл 7/7 (обновлён: мультипровайдерный ИИ, включая Яндекс и MWS Cloud)
-   Ядро логики: роутинг, рендеринг, реестр из 8 ИИ-провайдеров,
-   офлайн-парсер, голос, камера, бэкап, сервис-воркер.
-   Публичных глобалов не создаёт (IIFE).
+   Файл 7/7 (обновлён: индикатор API, тест подключения, 6 фиксов)
    ========================================================================== */
 
 (function () {
@@ -24,7 +21,9 @@
     },
     currentProjectId: null,
     alarmMode: false,
-    listening: false
+    listening: false,
+    voiceTimeout: null,
+    apiStatus: { status: 'unknown', message: '', key: '' }
   };
 
   let recognitionRestartTimer = null;
@@ -41,6 +40,10 @@
     DOM.toastContainer = $('toast-container');
     DOM.networkIndicator = $('network-indicator');
     DOM.statusIndicator = $('status-indicator');
+    DOM.apiIndicator = $('api-indicator');
+    DOM.apiSubtabBadge = $('api-subtab-badge');
+    DOM.apiSetupHint = $('api-setup-hint');
+    DOM.btnGoToApi = $('btn-go-to-api');
 
     DOM.panelPulse = $('panel-pulse');
     DOM.panelPlan = $('panel-plan');
@@ -72,6 +75,8 @@
     DOM.fieldProjectId = $('field-project-id');
     DOM.selectModel = $('select-model');
     DOM.modelHint = $('model-hint');
+    DOM.btnTestConnection = $('btn-test-connection');
+    DOM.testConnectionResult = $('test-connection-result');
     DOM.inputSystemPrompt = $('input-system-prompt');
     DOM.selectVoice = $('select-voice');
     DOM.toggleAnonymize = $('toggle-anonymize');
@@ -148,9 +153,7 @@
       const hh = String(d.getHours()).padStart(2, '0');
       const min = String(d.getMinutes()).padStart(2, '0');
       return dd + '.' + mm + ' ' + hh + ':' + min;
-    } catch (_) {
-      return '';
-    }
+    } catch (_) { return ''; }
   }
 
   function formatDateShort(iso) {
@@ -161,9 +164,7 @@
       const dd = String(d.getDate()).padStart(2, '0');
       const mm = String(d.getMonth() + 1).padStart(2, '0');
       return dd + '.' + mm;
-    } catch (_) {
-      return '';
-    }
+    } catch (_) { return ''; }
   }
 
   function isOverdue(iso) {
@@ -171,9 +172,7 @@
     try {
       const d = new Date(iso);
       return !isNaN(d.getTime()) && d.getTime() < Date.now();
-    } catch (_) {
-      return false;
-    }
+    } catch (_) { return false; }
   }
 
   function isDueSoon(iso) {
@@ -182,9 +181,7 @@
       const d = new Date(iso);
       const diff = d.getTime() - Date.now();
       return diff > 0 && diff <= 24 * 3600 * 1000;
-    } catch (_) {
-      return false;
-    }
+    } catch (_) { return false; }
   }
 
   function progressClass(pct) {
@@ -203,16 +200,13 @@
     if (!DOM.toastContainer) return;
     type = type || 'info';
     duration = duration || 3200;
-
     const el = document.createElement('div');
     el.className = 'toast';
     if (type === 'error') el.classList.add('toast-error');
     else if (type === 'success') el.classList.add('toast-success');
     else if (type === 'warn') el.classList.add('toast-warn');
     el.textContent = message;
-
     DOM.toastContainer.appendChild(el);
-
     setTimeout(function () {
       el.classList.add('leaving');
       setTimeout(function () {
@@ -245,7 +239,170 @@
   }
 
   /* ------------------------------------------------------------------------
-     4. НАСТРОЙКИ
+     4. ИНДИКАТОР API
+     ------------------------------------------------------------------------ */
+
+  function getActiveProviderInfo() {
+    const providerId = state.settings.activeProvider || 'deepseek';
+    const provider = AI_PROVIDERS[providerId];
+    const p = (state.settings.providers && state.settings.providers[providerId]) || {};
+    const label = provider ? provider.label : providerId;
+    return { providerId: providerId, provider: provider, settings: p, label: label };
+  }
+
+  function detectApiStatus() {
+    const info = getActiveProviderInfo();
+    if (!info.provider) return { status: 'none', message: 'Провайдер не выбран' };
+    if (!info.provider.noKey && !(info.settings.apiKey || '').trim()) {
+      return { status: 'none', message: 'Ключ не задан' };
+    }
+    if (info.provider.requiresFolderId && !(info.settings.folderId || '').trim()) {
+      return { status: 'none', message: 'Не указан folder_id' };
+    }
+    if (info.provider.requiresProjectId && !(info.settings.projectId || '').trim()) {
+      return { status: 'none', message: 'Не указан project_id' };
+    }
+    return null;
+  }
+
+  function setApiStatus(status, message) {
+    state.apiStatus = { status: status, message: message || '', key: state.apiStatus.key };
+    updateApiIndicator();
+  }
+
+  function updateApiIndicator() {
+    const info = getActiveProviderInfo();
+    let detected = detectApiStatus();
+    let status, message;
+
+    if (detected) {
+      status = detected.status;
+      message = detected.message;
+    } else if (state.apiStatus.status === 'ok' || state.apiStatus.status === 'error') {
+      status = state.apiStatus.status;
+      message = state.apiStatus.message;
+    } else {
+      status = 'unknown';
+      message = 'Не проверено';
+    }
+
+    const statusClass = 'api-' + status;
+
+    if (DOM.apiIndicator) {
+      DOM.apiIndicator.className = 'api-indicator ' + statusClass;
+      DOM.apiIndicator.title = 'API: ' + info.label + ' · ' + message;
+    }
+    if (DOM.apiSubtabBadge) {
+      DOM.apiSubtabBadge.className = 'subtab-badge ' + statusClass;
+      DOM.apiSubtabBadge.title = message;
+    }
+    if (DOM.apiSetupHint) {
+      if (status === 'none') DOM.apiSetupHint.classList.remove('hidden');
+      else DOM.apiSetupHint.classList.add('hidden');
+    }
+  }
+
+  function showTestResult(type, message) {
+    if (!DOM.testConnectionResult) return;
+    DOM.testConnectionResult.classList.remove('hidden', 'result-ok', 'result-error', 'result-warn');
+    if (!message) {
+      DOM.testConnectionResult.classList.add('hidden');
+      return;
+    }
+    DOM.testConnectionResult.classList.add('result-' + type);
+    DOM.testConnectionResult.textContent = message;
+  }
+
+  async function testConnection() {
+    if (!DOM.btnTestConnection) return;
+
+    const providerId = DOM.selectProvider.value;
+    const provider = AI_PROVIDERS[providerId];
+    if (!provider) {
+      showTestResult('error', 'Провайдер не выбран');
+      return;
+    }
+
+    const pSettings = {
+      apiKey: (DOM.inputApiKey.value || '').trim(),
+      model: DOM.selectModel.value || provider.models[0]
+    };
+    if (provider.requiresFolderId) pSettings.folderId = (DOM.inputFolderId.value || '').trim();
+    if (provider.requiresProjectId) pSettings.projectId = (DOM.inputProjectId.value || '').trim();
+
+    if (!provider.noKey && !pSettings.apiKey) {
+      showTestResult('error', 'Укажите API-ключ');
+      return;
+    }
+    if (provider.requiresFolderId && !pSettings.folderId) {
+      showTestResult('error', 'Укажите Folder ID');
+      return;
+    }
+    if (provider.requiresProjectId && !pSettings.projectId) {
+      showTestResult('error', 'Укажите Project ID');
+      return;
+    }
+
+    DOM.btnTestConnection.classList.add('loading');
+    DOM.btnTestConnection.textContent = '⏳ Проверяю...';
+    showTestResult('', '');
+
+    try {
+      const req = provider.buildRequest(
+        'Ответь одним словом: OK',
+        null, null,
+        {
+          apiKey: pSettings.apiKey,
+          model: pSettings.model,
+          systemPrompt: 'Ты — тестовый ассистент. Отвечай очень коротко.',
+          folderId: pSettings.folderId || '',
+          projectId: pSettings.projectId || ''
+        }
+      );
+
+      const res = await fetch(req.url, {
+        method: 'POST',
+        headers: req.headers,
+        body: JSON.stringify(req.body)
+      });
+
+      if (!res.ok) {
+        let errText = '';
+        try { errText = await res.text(); } catch (_) {}
+        const shortErr = errText.length > 200 ? errText.slice(0, 200) + '…' : errText;
+        showTestResult('error', 'HTTP ' + res.status + ': ' + shortErr);
+        DOM.btnTestConnection.classList.remove('loading');
+        DOM.btnTestConnection.textContent = '🔌 Проверить подключение';
+        window.JarvisAudio.error();
+        log('error', 'Тест подключения: HTTP ' + res.status);
+        return;
+      }
+
+      const data = await res.json();
+      const text = provider.parseResponse(data);
+      if (!text) throw new Error('Пустой ответ');
+
+      showTestResult('ok', '✓ ' + provider.label + ' · ' + pSettings.model + ' — подключение OK. Ответ: "' + text.slice(0, 40) + '"');
+      DOM.btnTestConnection.classList.remove('loading');
+      DOM.btnTestConnection.textContent = '🔌 Проверить подключение';
+      window.JarvisAudio.success();
+      log('info', 'Тест подключения OK: ' + provider.label + ' / ' + pSettings.model);
+
+      /* Обновляем статус (но в storage не сохраняем — пользователь должен нажать "Сохранить") */
+      state.apiStatus = { status: 'ok', message: 'Тест OK', key: '' };
+      updateApiIndicator();
+
+    } catch (err) {
+      showTestResult('error', 'Ошибка: ' + err.message);
+      DOM.btnTestConnection.classList.remove('loading');
+      DOM.btnTestConnection.textContent = '🔌 Проверить подключение';
+      window.JarvisAudio.error();
+      log('error', 'Тест подключения failed: ' + err.message);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     5. НАСТРОЙКИ
      ------------------------------------------------------------------------ */
 
   async function loadSettings() {
@@ -254,11 +411,8 @@
   }
 
   function applySettings() {
-    if (state.settings.powerSave) {
-      document.body.classList.add('power-save');
-    } else {
-      document.body.classList.remove('power-save');
-    }
+    if (state.settings.powerSave) document.body.classList.add('power-save');
+    else document.body.classList.remove('power-save');
 
     window.JarvisAudio.setVoiceEnabled(state.settings.voiceEnabled !== false);
     window.JarvisAudio.speech.setVoice(state.settings.voiceURI || '');
@@ -270,6 +424,14 @@
     if (DOM.togglePowersave) DOM.togglePowersave.checked = !!state.settings.powerSave;
 
     populateVoiceSelect();
+
+    /* Сброс статуса API, если сменился провайдер или ключ */
+    const info = getActiveProviderInfo();
+    const currentKey = (info.settings.apiKey || '').trim() + '|' + info.providerId;
+    if (state.apiStatus.key !== currentKey) {
+      state.apiStatus = { status: 'unknown', message: '', key: currentKey };
+    }
+    updateApiIndicator();
   }
 
   async function populateVoiceSelect() {
@@ -298,12 +460,8 @@
       apiKey: (DOM.inputApiKey.value || '').trim(),
       model: DOM.selectModel.value || provider.models[0]
     };
-    if (provider.requiresFolderId) {
-      pSettings.folderId = (DOM.inputFolderId.value || '').trim();
-    }
-    if (provider.requiresProjectId) {
-      pSettings.projectId = (DOM.inputProjectId.value || '').trim();
-    }
+    if (provider.requiresFolderId) pSettings.folderId = (DOM.inputFolderId.value || '').trim();
+    if (provider.requiresProjectId) pSettings.projectId = (DOM.inputProjectId.value || '').trim();
 
     state.settings.providers[providerId] = pSettings;
 
@@ -318,20 +476,27 @@
 
     state.settings = await window.JarvisStorage.saveSettings(newSettings);
     window.JarvisAudio.speech.setVoice(state.settings.voiceURI);
+
+    /* Сброс статуса при смене ключа/провайдера */
+    const newKey = (pSettings.apiKey || '') + '|' + providerId;
+    if (state.apiStatus.key !== newKey) {
+      state.apiStatus = { status: 'unknown', message: '', key: newKey };
+    }
+
     applySettings();
+    showTestResult('', '');
     window.JarvisAudio.success();
     toast('Настройки сохранены', 'success');
     log('info', 'Настройки обновлены: ' + provider.label + ' / ' + pSettings.model);
   }
 
   /* ------------------------------------------------------------------------
-     5. РОУТИНГ
+     6. РОУТИНГ
      ------------------------------------------------------------------------ */
 
   function switchTab(tab) {
     if (!tab) return;
     state.currentTab = tab;
-
     $$('.tab-panel').forEach(function (el) {
       el.classList.toggle('active', el.dataset.panel === tab);
     });
@@ -340,7 +505,6 @@
       el.classList.toggle('active', active);
       el.setAttribute('aria-selected', active ? 'true' : 'false');
     });
-
     document.body.setAttribute('data-tab', tab);
     window.JarvisAudio.tabSwitch();
     refreshCurrentPanel();
@@ -348,10 +512,8 @@
 
   function switchSubtab(parentTab, subtab) {
     state.currentSubtabs[parentTab] = subtab;
-
     const panel = document.querySelector('#panel-' + parentTab);
     if (!panel) return;
-
     panel.querySelectorAll('.subtab-btn').forEach(function (el) {
       const active = el.dataset.subtab === subtab;
       el.classList.toggle('active', active);
@@ -360,7 +522,6 @@
     panel.querySelectorAll('.subpanel').forEach(function (el) {
       el.classList.toggle('active', el.dataset.subpanel === subtab);
     });
-
     window.JarvisAudio.tabSwitch();
     refreshCurrentPanel();
   }
@@ -368,7 +529,6 @@
   async function refreshCurrentPanel() {
     const tab = state.currentTab;
     const subtab = state.currentSubtabs[tab];
-
     if (tab === 'pulse') {
       if (subtab === 'summary') await renderProjects();
       else if (subtab === 'analytics') await renderAnalytics();
@@ -387,7 +547,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     6. РЕАКТОР
+     7. РЕАКТОР
      ------------------------------------------------------------------------ */
 
   function setReactorState(newState) {
@@ -402,21 +562,18 @@
   }
 
   /* ------------------------------------------------------------------------
-     7. ПРОЕКТЫ
+     8. ПРОЕКТЫ
      ------------------------------------------------------------------------ */
 
   async function renderProjects() {
     const container = DOM.projectsList;
     if (!container) return;
-
     const projects = await window.JarvisStorage.getAll('projects');
     const tasks = await window.JarvisStorage.getAll('tasks');
-
     if (!projects.length) {
       container.innerHTML = '<div class="empty-state">Проектов пока нет. Создайте первый.</div>';
       return;
     }
-
     const html = projects.map(function (p) {
       const pTasks = tasks.filter(function (t) { return t.projectId === p.id; });
       const done = pTasks.filter(function (t) { return t.done; }).length;
@@ -424,7 +581,6 @@
       const pct = total > 0 ? Math.round((done / total) * 100) : 0;
       const pClass = progressClass(pct);
       const overdue = pTasks.filter(function (t) { return !t.done && isOverdue(t.deadline); }).length;
-
       return (
         '<div class="project-card" data-project-id="' + escapeHtml(p.id) + '">' +
           '<div class="project-card-header">' +
@@ -444,18 +600,13 @@
         '</div>'
       );
     }).join('');
-
     container.innerHTML = html;
   }
 
   async function openProjectDetail(projectId) {
     state.currentProjectId = projectId;
     const project = await window.JarvisStorage.get('projects', projectId);
-    if (!project) {
-      toast('Проект не найден', 'error');
-      return;
-    }
-
+    if (!project) { toast('Проект не найден', 'error'); return; }
     DOM.projectDetailTitle.textContent = project.name || 'Проект';
     await renderProjectDetailBody(projectId);
     DOM.projectDetail.classList.remove('hidden');
@@ -470,14 +621,9 @@
 
   async function renderProjectDetailBody(projectId) {
     const project = await window.JarvisStorage.get('projects', projectId);
-    if (!project) {
-      DOM.projectDetailBody.innerHTML = '<div class="empty-state">Проект не найден</div>';
-      return;
-    }
-
+    if (!project) { DOM.projectDetailBody.innerHTML = '<div class="empty-state">Проект не найден</div>'; return; }
     const allTasks = await window.JarvisStorage.getAll('tasks');
     const tasks = allTasks.filter(function (t) { return t.projectId === projectId; });
-
     const done = tasks.filter(function (t) { return t.done; }).length;
     const total = tasks.length;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -485,27 +631,20 @@
     const overdue = tasks.filter(function (t) { return !t.done && isOverdue(t.deadline); }).length;
 
     let html = '';
-
-    html +=
-      '<div class="analytics-card">' +
-        renderDonut(pct) +
-        '<div class="analytics-card-info">' +
-          '<div class="analytics-card-title">Прогресс проекта</div>' +
-          '<div class="analytics-card-sub">' + done + ' из ' + total + ' задач' + (overdue ? ', ' + overdue + ' просрочено' : '') + '</div>' +
-        '</div>' +
-      '</div>';
-
-    html +=
-      '<div class="progress-bar ' + pClass + '">' +
-        '<div class="progress-fill" style="width:' + pct + '%"></div>' +
-      '</div>';
-
+    html += '<div class="analytics-card">' + renderDonut(pct) +
+      '<div class="analytics-card-info">' +
+        '<div class="analytics-card-title">Прогресс проекта</div>' +
+        '<div class="analytics-card-sub">' + done + ' из ' + total + ' задач' +
+          (overdue ? ', ' + overdue + ' просрочено' : '') + '</div>' +
+      '</div>' +
+    '</div>';
+    html += '<div class="progress-bar ' + pClass + '">' +
+      '<div class="progress-fill" style="width:' + pct + '%"></div>' +
+    '</div>';
     if (project.description) {
       html += '<p style="font-size:13px;color:var(--text-dim)">' + escapeHtml(project.description) + '</p>';
     }
-
     html += '<div class="section-title" style="margin-top:16px">Задачи</div>';
-
     if (!tasks.length) {
       html += '<div class="empty-state">Задач пока нет</div>';
     } else {
@@ -514,12 +653,9 @@
         return (a.deadline || '9999') < (b.deadline || '9999') ? -1 : 1;
       });
       html += '<div class="tasks-list">';
-      for (let i = 0; i < sorted.length; i++) {
-        html += renderTaskItem(sorted[i]);
-      }
+      for (let i = 0; i < sorted.length; i++) html += renderTaskItem(sorted[i]);
       html += '</div>';
     }
-
     DOM.projectDetailBody.innerHTML = html;
   }
 
@@ -527,19 +663,16 @@
     const doneClass = t.done ? 'done' : '';
     const priorityClass = t.priority === 'high' ? 'priority-high' : t.priority === 'low' ? 'priority-low' : 'priority-medium';
     const priorityLabel = t.priority === 'high' ? 'Высокий' : t.priority === 'low' ? 'Низкий' : 'Средний';
-
     let deadlineHtml = '';
     if (t.deadline) {
       const color = isOverdue(t.deadline) && !t.done ? 'var(--coral)' : 'inherit';
       deadlineHtml = '<span style="color:' + color + '">📅 ' + escapeHtml(formatDate(t.deadline)) + '</span>';
     }
-
     let tipHtml = '';
     if (t.tip) {
       const tipContent = Array.isArray(t.tip)
         ? '<ol>' + t.tip.map(function (s) { return '<li>' + escapeHtml(s) + '</li>'; }).join('') + '</ol>'
         : '<p>' + escapeHtml(t.tip) + '</p>';
-
       tipHtml =
         '<button class="jarvis-tip-toggle" data-tip-toggle="' + escapeHtml(t.id) + '">💡 Совет Джарвиса</button>' +
         '<div class="jarvis-tip-body hidden" data-tip-body="' + escapeHtml(t.id) + '">' +
@@ -547,7 +680,6 @@
           '<button class="action-btn" style="margin-top:8px;padding:6px 10px;font-size:10px;width:auto" data-save-wiki="' + escapeHtml(t.id) + '">💾 Сохранить в Wiki</button>' +
         '</div>';
     }
-
     return (
       '<div class="task-item ' + doneClass + '" data-task-id="' + escapeHtml(t.id) + '">' +
         '<button class="task-checkbox ' + (t.done ? 'checked' : '') + '" data-task-toggle="' + escapeHtml(t.id) + '" aria-label="Отметить задачу">' + (t.done ? '✓' : '') + '</button>' +
@@ -569,39 +701,57 @@
     task.done = !task.done;
     task.updatedAt = window.JarvisStorage.nowISO();
     await window.JarvisStorage.put('tasks', task);
-
-    if (task.done) window.JarvisAudio.success();
-    else window.JarvisAudio.click();
-
-    if (state.currentProjectId) {
-      await renderProjectDetailBody(state.currentProjectId);
-    }
+    if (task.done) window.JarvisAudio.success(); else window.JarvisAudio.click();
+    if (state.currentProjectId) await renderProjectDetailBody(state.currentProjectId);
     await refreshCurrentPanel();
   }
 
+  async function deleteCurrentProject() {
+    if (!state.currentProjectId) return;
+    const project = await window.JarvisStorage.get('projects', state.currentProjectId);
+    if (!project) return;
+    let confirmed = false;
+    try { confirmed = window.confirm('Удалить проект "' + (project.name || '') + '" и все его задачи и встречи?'); }
+    catch (_) { confirmed = true; }
+    if (!confirmed) return;
+
+    const tasks = await window.JarvisStorage.getAll('tasks');
+    const projectTasks = tasks.filter(function (t) { return t.projectId === state.currentProjectId; });
+    for (let i = 0; i < projectTasks.length; i++) {
+      await window.JarvisStorage.remove('tasks', projectTasks[i].id);
+    }
+
+    const meetings = await window.JarvisStorage.getAll('meetings');
+    const projectMeetings = meetings.filter(function (m) { return m.projectId === state.currentProjectId; });
+    for (let i = 0; i < projectMeetings.length; i++) {
+      await window.JarvisStorage.remove('meetings', projectMeetings[i].id);
+    }
+
+    await window.JarvisStorage.remove('projects', state.currentProjectId);
+    closeProjectDetail();
+    window.JarvisAudio.success();
+    toast('Проект удалён', 'success');
+    log('info', 'Удалён проект: ' + (project.name || ''));
+    await renderProjects();
+  }
+
   /* ------------------------------------------------------------------------
-     8. ЗАДАЧИ
+     9. ЗАДАЧИ
      ------------------------------------------------------------------------ */
 
   async function renderTasks() {
     const container = DOM.tasksList;
     if (!container) return;
-
     let tasks = await window.JarvisStorage.getAll('tasks');
-
     if (state.alarmMode) {
       tasks = tasks.filter(function (t) {
-        return !t.done && (
-          t.priority === 'high' || isOverdue(t.deadline) || isDueSoon(t.deadline)
-        );
+        return !t.done && (t.priority === 'high' || isOverdue(t.deadline) || isDueSoon(t.deadline));
       });
     }
-
     if (!tasks.length) {
       container.innerHTML = '<div class="empty-state">Задач нет' + (state.alarmMode ? ' (тревожный режим)' : '') + '</div>';
       return;
     }
-
     const prioMap = { high: 0, medium: 1, low: 2 };
     tasks.sort(function (a, b) {
       if (a.done !== b.done) return a.done ? 1 : -1;
@@ -610,29 +760,19 @@
       if (pa !== pb) return pa - pb;
       return (a.deadline || '9999') < (b.deadline || '9999') ? -1 : 1;
     });
-
     container.innerHTML = tasks.map(renderTaskItem).join('');
   }
 
   /* ------------------------------------------------------------------------
-     9. ВСТРЕЧИ (CRM)
+     10. ВСТРЕЧИ (CRM)
      ------------------------------------------------------------------------ */
 
   async function renderMeetings() {
     const container = DOM.meetingsContent;
     if (!container) return;
-
     const meetings = await window.JarvisStorage.getAll('meetings');
-
-    if (!meetings.length) {
-      container.innerHTML = '<div class="empty-state">Встреч нет</div>';
-      return;
-    }
-
-    meetings.sort(function (a, b) {
-      return (a.date || '9999') < (b.date || '9999') ? -1 : 1;
-    });
-
+    if (!meetings.length) { container.innerHTML = '<div class="empty-state">Встреч нет</div>'; return; }
+    meetings.sort(function (a, b) { return (a.date || '9999') < (b.date || '9999') ? -1 : 1; });
     container.innerHTML = meetings.map(function (m) {
       return (
         '<div class="meeting-item" data-meeting-id="' + escapeHtml(m.id) + '">' +
@@ -678,26 +818,19 @@
   async function handleMeetingReport(meetingId) {
     const meeting = await window.JarvisStorage.get('meetings', meetingId);
     if (!meeting) return;
-
     const report = generateMeetingReport(meeting);
     const mailto = 'mailto:?subject=' + encodeURIComponent(report.subject) + '&body=' + encodeURIComponent(report.body);
-
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText('Тема: ' + report.subject + '\n\n' + report.body);
         toast('Отчёт скопирован в буфер', 'success', 3000);
       }
-    } catch (_) {
-      toast('Не удалось скопировать отчёт', 'warn');
-    }
-
-    setTimeout(function () {
-      try { window.location.href = mailto; } catch (_) {}
-    }, 400);
+    } catch (_) { toast('Не удалось скопировать отчёт', 'warn'); }
+    setTimeout(function () { try { window.location.href = mailto; } catch (_) {} }, 400);
   }
 
   /* ------------------------------------------------------------------------
-     10. КАЛЕНДАРЬ
+     11. КАЛЕНДАРЬ (с добавлением и удалением)
      ------------------------------------------------------------------------ */
 
   async function renderCalendar() {
@@ -709,14 +842,16 @@
 
     const events = [];
     tasks.forEach(function (t) {
-      if (t.deadline) events.push({ date: t.deadline, type: 'task', title: t.title, done: !!t.done });
+      if (t.deadline) events.push({ id: t.id, date: t.deadline, type: 'task', title: t.title, done: !!t.done });
     });
     meetings.forEach(function (m) {
-      if (m.date) events.push({ date: m.date, type: 'meeting', title: m.title });
+      if (m.date) events.push({ id: m.id, date: m.date, type: 'meeting', title: m.title });
     });
 
+    let html = '<button id="btn-calendar-add" class="action-btn" style="margin-bottom:12px">+ Добавить событие</button>';
+
     if (!events.length) {
-      container.innerHTML = '<div class="empty-state">Событий с датами нет</div>';
+      container.innerHTML = html + '<div class="empty-state">Событий с датами нет</div>';
       return;
     }
 
@@ -729,14 +864,19 @@
       groups[key].push(e);
     });
 
-    let html = '';
     Object.keys(groups).forEach(function (dateKey) {
       html += '<div class="analytics-card" style="flex-direction:column;align-items:stretch;gap:6px">';
       html += '<div class="analytics-card-title" style="color:var(--lime)">📅 ' + escapeHtml(dateKey) + '</div>';
       groups[dateKey].forEach(function (e) {
         const icon = e.type === 'meeting' ? '👥' : (e.done ? '✅' : '⬜');
         const color = e.type === 'meeting' ? 'var(--cyan)' : 'inherit';
-        html += '<div style="color:' + color + ';font-size:13px">' + icon + ' ' + escapeHtml(e.title || '') + '</div>';
+        html +=
+          '<div style="color:' + color + ';font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+            '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + icon + ' ' + escapeHtml(e.title || '') + '</span>' +
+            '<button data-calendar-delete="' + e.type + ':' + escapeHtml(e.id) + '" ' +
+              'style="color:var(--coral);font-size:18px;padding:2px 8px;background:none;border:none;cursor:pointer;line-height:1" ' +
+              'title="Удалить">×</button>' +
+          '</div>';
       });
       html += '</div>';
     });
@@ -745,40 +885,30 @@
   }
 
   /* ------------------------------------------------------------------------
-     11. WIKI / ИДЕИ
+     12. WIKI / ИДЕИ
      ------------------------------------------------------------------------ */
 
   async function renderWiki() {
     const container = DOM.wikiList;
     if (!container) return;
-
     const wiki = await window.JarvisStorage.getAll('wiki');
-    if (!wiki.length) {
-      container.innerHTML = '<div class="empty-state">Wiki-решений пока нет</div>';
-      return;
-    }
-
+    if (!wiki.length) { container.innerHTML = '<div class="empty-state">Wiki-решений пока нет</div>'; return; }
     container.innerHTML = wiki.map(function (w) {
       const stepsHtml = Array.isArray(w.steps) && w.steps.length
         ? '<ol style="padding-left:18px;margin-top:8px;color:var(--text-dim);font-size:13px">' +
             w.steps.map(function (s) { return '<li style="margin-bottom:3px">' + escapeHtml(s) + '</li>'; }).join('') +
-          '</ol>'
-        : '';
-
+          '</ol>' : '';
       const tagsHtml = w.tags && w.tags.length
         ? '<div class="task-meta" style="margin-top:8px">' +
             w.tags.map(function (t) {
               return '<span style="padding:2px 8px;border-radius:999px;border:1px solid var(--glass-border);font-size:9px">' + escapeHtml(t) + '</span>';
             }).join('') +
-          '</div>'
-        : '';
-
+          '</div>' : '';
       return (
         '<div class="wiki-item" data-wiki-id="' + escapeHtml(w.id) + '">' +
           '<div class="task-title">' + escapeHtml(w.title || '') + '</div>' +
           (w.content ? '<div style="font-size:12px;color:var(--text-dim);margin-top:4px">' + escapeHtml(w.content) + '</div>' : '') +
-          stepsHtml +
-          tagsHtml +
+          stepsHtml + tagsHtml +
         '</div>'
       );
     }).join('');
@@ -787,13 +917,8 @@
   async function renderIdeas() {
     const container = DOM.ideasList;
     if (!container) return;
-
     const ideas = await window.JarvisStorage.getAll('ideas');
-    if (!ideas.length) {
-      container.innerHTML = '<div class="empty-state">Идей пока нет</div>';
-      return;
-    }
-
+    if (!ideas.length) { container.innerHTML = '<div class="empty-state">Идей пока нет</div>'; return; }
     container.innerHTML = ideas.map(function (i) {
       const potential = i.potential || 'medium';
       const color = potential === 'high' ? 'var(--lime)' : potential === 'low' ? 'var(--text-muted)' : 'var(--amber)';
@@ -810,39 +935,32 @@
   }
 
   /* ------------------------------------------------------------------------
-     12. АНАЛИТИКА / УЗКИЕ МЕСТА
+     13. АНАЛИТИКА / УЗКИЕ МЕСТА
      ------------------------------------------------------------------------ */
 
   async function renderAnalytics() {
     const container = DOM.analyticsContent;
     if (!container) return;
-
     const projects = await window.JarvisStorage.getAll('projects');
     const tasks = await window.JarvisStorage.getAll('tasks');
-
     const total = tasks.length;
     const done = tasks.filter(function (t) { return t.done; }).length;
     const overdue = tasks.filter(function (t) { return !t.done && isOverdue(t.deadline); }).length;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
 
     let html = '';
-
-    html +=
-      '<div class="analytics-card">' +
-        renderDonut(pct) +
-        '<div class="analytics-card-info">' +
-          '<div class="analytics-card-title">Общий прогресс</div>' +
-          '<div class="analytics-card-sub">' + done + ' из ' + total + ' задач</div>' +
-        '</div>' +
-      '</div>';
-
+    html += '<div class="analytics-card">' + renderDonut(pct) +
+      '<div class="analytics-card-info">' +
+        '<div class="analytics-card-title">Общий прогресс</div>' +
+        '<div class="analytics-card-sub">' + done + ' из ' + total + ' задач</div>' +
+      '</div>' +
+    '</div>';
     const stats = [
       { label: 'Всего задач', value: total, color: 'var(--text)' },
       { label: 'Выполнено', value: done, color: 'var(--lime)' },
       { label: 'Просрочено', value: overdue, color: overdue > 0 ? 'var(--coral)' : 'var(--text)' },
       { label: 'Проектов', value: projects.length, color: 'var(--cyan)' }
     ];
-
     html += '<div class="section-title" style="margin-top:16px">Статистика</div>';
     html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">';
     stats.forEach(function (s) {
@@ -853,7 +971,6 @@
         '</div>';
     });
     html += '</div>';
-
     if (projects.length) {
       html += '<div class="section-title" style="margin-top:20px">По проектам</div>';
       projects.forEach(function (p) {
@@ -868,31 +985,24 @@
               '<div class="analytics-card-title">' + escapeHtml(p.name || '') + '</div>' +
               '<div class="project-percent ' + pClass + '" style="font-size:14px">' + pPct + '%</div>' +
             '</div>' +
-            '<div class="progress-bar ' + pClass + '">' +
-              '<div class="progress-fill" style="width:' + pPct + '%"></div>' +
-            '</div>' +
+            '<div class="progress-bar ' + pClass + '"><div class="progress-fill" style="width:' + pPct + '%"></div></div>' +
           '</div>';
       });
     }
-
     container.innerHTML = html;
   }
 
   async function renderBottlenecks() {
     const container = DOM.bottlenecksContent;
     if (!container) return;
-
     const tasks = await window.JarvisStorage.getAll('tasks');
     const overdue = tasks.filter(function (t) { return !t.done && isOverdue(t.deadline); });
     const dueSoon = tasks.filter(function (t) { return !t.done && isDueSoon(t.deadline); });
-
     if (!overdue.length && !dueSoon.length) {
       container.innerHTML = '<div class="empty-state">Узких мест не обнаружено. Отличная работа!</div>';
       return;
     }
-
     let html = '';
-
     if (overdue.length) {
       html += '<div class="section-title">Просрочено</div>';
       overdue.sort(function (a, b) { return (a.deadline || '') < (b.deadline || '') ? -1 : 1; });
@@ -907,7 +1017,6 @@
           '</div>';
       });
     }
-
     if (dueSoon.length) {
       html += '<div class="section-title" style="margin-top:16px">Срочно (до 24ч)</div>';
       dueSoon.sort(function (a, b) { return (a.deadline || '') < (b.deadline || '') ? -1 : 1; });
@@ -921,24 +1030,18 @@
           '</div>';
       });
     }
-
     container.innerHTML = html;
   }
 
   /* ------------------------------------------------------------------------
-     13. ТЕГИ
+     14. ТЕГИ
      ------------------------------------------------------------------------ */
 
   async function renderTags() {
     const container = DOM.tagsList;
     if (!container) return;
-
     const tags = await window.JarvisStorage.getAll('tags');
-    if (!tags.length) {
-      container.innerHTML = '<div class="empty-state">Тегов пока нет</div>';
-      return;
-    }
-
+    if (!tags.length) { container.innerHTML = '<div class="empty-state">Тегов пока нет</div>'; return; }
     container.innerHTML = tags.map(function (t) {
       return (
         '<div class="tag-item">' +
@@ -954,21 +1057,10 @@
     if (!input) return;
     const name = input.value.trim();
     if (!name) return;
-
     const existing = await window.JarvisStorage.getAll('tags');
-    const dup = existing.some(function (t) {
-      return (t.name || '').toLowerCase() === name.toLowerCase();
-    });
-    if (dup) {
-      toast('Такой тег уже существует', 'warn');
-      return;
-    }
-
-    await window.JarvisStorage.put('tags', {
-      id: window.JarvisStorage.genId(),
-      name: name
-    });
-
+    const dup = existing.some(function (t) { return (t.name || '').toLowerCase() === name.toLowerCase(); });
+    if (dup) { toast('Такой тег уже существует', 'warn'); return; }
+    await window.JarvisStorage.put('tags', { id: window.JarvisStorage.genId(), name: name });
     input.value = '';
     window.JarvisAudio.success();
     await renderTags();
@@ -981,44 +1073,44 @@
   }
 
   /* ------------------------------------------------------------------------
-     14. ЛОГИ
+     15. ЛОГИ
      ------------------------------------------------------------------------ */
 
   async function renderLogs() {
     const container = DOM.logsContent;
     if (!container) return;
-
     const logs = await window.JarvisStorage.getLogs(50);
-    if (!logs.length) {
-      container.innerHTML = '<div class="empty-state">Логов пока нет</div>';
-      return;
-    }
-
+    if (!logs.length) { container.innerHTML = '<div class="empty-state">Логов пока нет</div>'; return; }
     container.innerHTML = logs.map(function (l) {
       const t = new Date(l.time || 0);
       const time = String(t.getHours()).padStart(2, '0') + ':' +
-                   String(t.getMinutes()).padStart(2, '0') + ':' +
-                   String(t.getSeconds()).padStart(2, '0');
+        String(t.getMinutes()).padStart(2, '0') + ':' +
+        String(t.getSeconds()).padStart(2, '0');
       const cls = l.level === 'error' ? 'log-entry log-error' : 'log-entry';
       return '<div class="' + cls + '"><span class="log-time">' + time + '</span>' + escapeHtml(l.message || '') + '</div>';
     }).join('');
   }
 
   /* ------------------------------------------------------------------------
-     15. БРИФИНГ
+     16. БРИФИНГ (фильтр встреч по живым проектам)
      ------------------------------------------------------------------------ */
 
   async function openBriefing() {
     window.JarvisAudio.briefingStart();
 
     const meetings = await window.JarvisStorage.getAll('meetings');
+    const projects = await window.JarvisStorage.getAll('projects');
+    const validIds = new Set(projects.map(function (p) { return p.id; }));
+
     const now = Date.now();
     const upcoming = meetings
-      .filter(function (m) { return m.date && new Date(m.date).getTime() >= now; })
+      .filter(function (m) {
+        if (m.projectId && !validIds.has(m.projectId)) return false;
+        return m.date && new Date(m.date).getTime() >= now;
+      })
       .sort(function (a, b) { return new Date(a.date) - new Date(b.date); });
 
     let html = '';
-
     if (!upcoming.length) {
       html =
         '<div class="briefing-block">' +
@@ -1039,7 +1131,6 @@
           (next.topic ? '<p>' + escapeHtml(next.topic) + '</p>' : '') +
           '<p style="color:var(--cyan);font-size:11px;margin-top:4px">Через ' + hours + 'ч ' + minutes + 'м</p>' +
         '</div>';
-
       if (next.participants && next.participants.length) {
         html +=
           '<div class="briefing-block">' +
@@ -1047,7 +1138,6 @@
             '<ul>' + next.participants.map(function (p) { return '<li>' + escapeHtml(p) + '</li>'; }).join('') + '</ul>' +
           '</div>';
       }
-
       if (next.lastSummary) {
         html +=
           '<div class="briefing-block">' +
@@ -1055,7 +1145,6 @@
             '<p>' + escapeHtml(next.lastSummary) + '</p>' +
           '</div>';
       }
-
       if (next.openQuestions && next.openQuestions.length) {
         html +=
           '<div class="briefing-block">' +
@@ -1067,7 +1156,6 @@
 
     DOM.briefingBody.innerHTML = html;
     DOM.briefingDrawer.classList.remove('hidden');
-
     DOM.btnBriefing.classList.add('flash');
     setTimeout(function () { DOM.btnBriefing.classList.remove('flash'); }, 1500);
   }
@@ -1078,16 +1166,30 @@
   }
 
   /* ------------------------------------------------------------------------
-     16. ТРЕВОЖНЫЙ РЕЖИМ
+     17. ТРЕВОЖНЫЙ РЕЖИМ (с баннером и автопереходом)
      ------------------------------------------------------------------------ */
 
-  function toggleAlarm() {
+  async function toggleAlarm() {
     state.alarmMode = !state.alarmMode;
 
     if (state.alarmMode) {
       DOM.btnAlarm.classList.add('active');
       window.JarvisAudio.alarmPulse();
-      toast('ТРЕВОЖНЫЙ РЕЖИМ: только критические задачи', 'warn', 4000);
+
+      const allTasks = await window.JarvisStorage.getAll('tasks');
+      const critical = allTasks.filter(function (t) {
+        return !t.done && (t.priority === 'high' || isOverdue(t.deadline) || isDueSoon(t.deadline));
+      });
+
+      /* Автопереход на отфильтрованный список */
+      switchTab('plan');
+      switchSubtab('plan', 'tasks');
+
+      if (critical.length === 0) {
+        toast('⚠ ТРЕВОЖНЫЙ РЕЖИМ: критических задач нет', 'warn', 5000);
+      } else {
+        toast('⚠ ТРЕВОЖНЫЙ РЕЖИМ: показаны ' + critical.length + ' критических из ' + allTasks.length, 'warn', 5000);
+      }
       log('warn', 'Тревожный режим включён');
     } else {
       DOM.btnAlarm.classList.remove('active');
@@ -1101,31 +1203,24 @@
   }
 
   /* ------------------------------------------------------------------------
-     17. РЕЕСТР ИИ-ПРОВАЙДЕРОВ И ЕДИНЫЙ ВЫЗОВ
+     18. РЕЕСТР ИИ-ПРОВАЙДЕРОВ
      ------------------------------------------------------------------------ */
 
   const AI_PROVIDERS = {
     deepseek: {
-      id: 'deepseek',
-      label: 'DeepSeek',
-      keyPlaceholder: 'sk-...',
-      keyHint: 'platform.deepseek.com/api_keys',
+      id: 'deepseek', label: 'DeepSeek',
+      keyPlaceholder: 'sk-...', keyHint: 'platform.deepseek.com/api_keys',
       description: 'DeepSeek. Быстро и дёшево. Без изображений.',
       models: ['deepseek-chat', 'deepseek-reasoner'],
-      supportsVision: false,
-      noKey: false,
-      requiresFolderId: false,
-      requiresProjectId: false,
+      supportsVision: false, noKey: false,
+      requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
         messages.push({ role: 'user', content: prompt });
         return {
           url: 'https://api.deepseek.com/chat/completions',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + o.apiKey
-          },
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + o.apiKey },
           body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7, stream: false }
         };
       },
@@ -1137,30 +1232,22 @@
     },
 
     gemini: {
-      id: 'gemini',
-      label: 'Google Gemini',
-      keyPlaceholder: 'AIza...',
-      keyHint: 'aistudio.google.com/apikey',
+      id: 'gemini', label: 'Google Gemini',
+      keyPlaceholder: 'AIza...', keyHint: 'aistudio.google.com/apikey',
       description: 'Google Gemini. Есть бесплатный тариф, поддерживает изображения.',
       models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-flash'],
-      supportsVision: true,
-      noKey: false,
-      requiresFolderId: false,
-      requiresProjectId: false,
+      supportsVision: true, noKey: false,
+      requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
-          encodeURIComponent(o.model) + ':generateContent?key=' +
-          encodeURIComponent(o.apiKey);
+          encodeURIComponent(o.model) + ':generateContent?key=' + encodeURIComponent(o.apiKey);
         const parts = [];
         if (img) parts.push({ inline_data: { mime_type: mime || 'image/jpeg', data: img } });
         parts.push({ text: prompt });
         return {
           url: url,
           headers: { 'Content-Type': 'application/json' },
-          body: {
-            contents: [{ role: 'user', parts: parts }],
-            systemInstruction: { parts: [{ text: o.systemPrompt || '' }] }
-          }
+          body: { contents: [{ role: 'user', parts: parts }], systemInstruction: { parts: [{ text: o.systemPrompt || '' }] } }
         };
       },
       parseResponse: function (data) {
@@ -1172,22 +1259,15 @@
     },
 
     claude: {
-      id: 'claude',
-      label: 'Anthropic Claude',
-      keyPlaceholder: 'sk-ant-...',
-      keyHint: 'console.anthropic.com',
+      id: 'claude', label: 'Anthropic Claude',
+      keyPlaceholder: 'sk-ant-...', keyHint: 'console.anthropic.com',
       description: 'Claude от Anthropic. Сильные рассуждения, поддерживает изображения.',
       models: ['claude-sonnet-4-5', 'claude-opus-4-5', 'claude-haiku-4-5'],
-      supportsVision: true,
-      noKey: false,
-      requiresFolderId: false,
-      requiresProjectId: false,
+      supportsVision: true, noKey: false,
+      requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const content = [];
-        if (img) content.push({
-          type: 'image',
-          source: { type: 'base64', media_type: mime || 'image/jpeg', data: img }
-        });
+        if (img) content.push({ type: 'image', source: { type: 'base64', media_type: mime || 'image/jpeg', data: img } });
         content.push({ type: 'text', text: prompt });
         return {
           url: 'https://api.anthropic.com/v1/messages',
@@ -1197,12 +1277,7 @@
             'anthropic-version': '2023-06-01',
             'anthropic-dangerous-direct-browser-access': 'true'
           },
-          body: {
-            model: o.model,
-            max_tokens: 2048,
-            system: o.systemPrompt || '',
-            messages: [{ role: 'user', content: content }]
-          }
+          body: { model: o.model, max_tokens: 2048, system: o.systemPrompt || '', messages: [{ role: 'user', content: content }] }
         };
       },
       parseResponse: function (data) {
@@ -1212,35 +1287,22 @@
     },
 
     openai: {
-      id: 'openai',
-      label: 'OpenAI GPT',
-      keyPlaceholder: 'sk-...',
-      keyHint: 'platform.openai.com/api-keys',
+      id: 'openai', label: 'OpenAI GPT',
+      keyPlaceholder: 'sk-...', keyHint: 'platform.openai.com/api-keys',
       description: 'OpenAI GPT-4o / GPT-4o-mini. Поддерживает изображения.',
       models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4-turbo'],
-      supportsVision: true,
-      noKey: false,
-      requiresFolderId: false,
-      requiresProjectId: false,
+      supportsVision: true, noKey: false,
+      requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
         const userContent = [];
-        if (img) userContent.push({
-          type: 'image_url',
-          image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img }
-        });
+        if (img) userContent.push({ type: 'image_url', image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img } });
         userContent.push({ type: 'text', text: prompt });
-        messages.push({
-          role: 'user',
-          content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent
-        });
+        messages.push({ role: 'user', content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent });
         return {
           url: 'https://api.openai.com/v1/chat/completions',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + o.apiKey
-          },
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + o.apiKey },
           body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 }
         };
       },
@@ -1252,10 +1314,8 @@
     },
 
     openrouter: {
-      id: 'openrouter',
-      label: 'OpenRouter',
-      keyPlaceholder: 'sk-or-...',
-      keyHint: 'openrouter.ai/keys',
+      id: 'openrouter', label: 'OpenRouter',
+      keyPlaceholder: 'sk-or-...', keyHint: 'openrouter.ai/keys',
       description: 'Один ключ — десятки моделей (Claude, GPT, Gemini, DeepSeek...).',
       models: [
         'anthropic/claude-sonnet-4',
@@ -1264,23 +1324,15 @@
         'deepseek/deepseek-chat',
         'meta-llama/llama-3.3-70b-instruct'
       ],
-      supportsVision: true,
-      noKey: false,
-      requiresFolderId: false,
-      requiresProjectId: false,
+      supportsVision: true, noKey: false,
+      requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
         const userContent = [];
-        if (img) userContent.push({
-          type: 'image_url',
-          image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img }
-        });
+        if (img) userContent.push({ type: 'image_url', image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img } });
         userContent.push({ type: 'text', text: prompt });
-        messages.push({
-          role: 'user',
-          content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent
-        });
+        messages.push({ role: 'user', content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent });
         return {
           url: 'https://openrouter.ai/api/v1/chat/completions',
           headers: {
@@ -1300,16 +1352,12 @@
     },
 
     ollama: {
-      id: 'ollama',
-      label: 'Ollama (локально)',
-      keyPlaceholder: 'Ключ не нужен',
-      keyHint: 'ollama.com → ollama serve → ollama pull llama3.2',
+      id: 'ollama', label: 'Ollama (локально)',
+      keyPlaceholder: 'Ключ не нужен', keyHint: 'ollama.com → ollama serve → ollama pull llama3.2',
       description: 'Локальный сервер Ollama. Работает без интернета, ключ не нужен.',
       models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma2', 'llava'],
-      supportsVision: false,
-      noKey: true,
-      requiresFolderId: false,
-      requiresProjectId: false,
+      supportsVision: false, noKey: true,
+      requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
@@ -1328,8 +1376,7 @@
     },
 
     yandex: {
-      id: 'yandex',
-      label: 'Яндекс (Yandex AI Studio)',
+      id: 'yandex', label: 'Яндекс (Yandex AI Studio)',
       keyPlaceholder: 'AQVN...',
       keyHint: 'console.yandex.cloud → каталог → сервисные аккаунты → API-ключ',
       description: 'YandexGPT 5 / gpt-oss. OpenAI-совместимый API, нужен folder_id.',
@@ -1341,12 +1388,9 @@
         'yandexgpt-lite/latest',
         'gpt-oss-20b/latest'
       ],
-      supportsVision: false,
-      noKey: false,
-      requiresFolderId: true,
-      requiresProjectId: false,
+      supportsVision: false, noKey: false,
+      requiresFolderId: true, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
-        /* Yandex: model URI = gpt://<folder_id>/<model_name>/<version> */
         const modelUri = 'gpt://' + o.folderId + '/' + o.model;
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
@@ -1358,12 +1402,7 @@
             'Authorization': 'Api-Key ' + o.apiKey,
             'X-Folder-ID': o.folderId
           },
-          body: {
-            model: modelUri,
-            messages: messages,
-            max_tokens: 2048,
-            temperature: 0.7
-          }
+          body: { model: modelUri, messages: messages, max_tokens: 2048, temperature: 0.7 }
         };
       },
       parseResponse: function (data) {
@@ -1374,11 +1413,9 @@
     },
 
     mws: {
-      id: 'mws',
-      label: 'MWS Cloud (GPT Model Hub)',
-      keyPlaceholder: 'sk-...',
-      keyHint: 'mws.ru → GPT Model Hub → API-ключ',
-      description: 'MWS Cloud GPT Model Hub. Open-source модели (Qwen, GPT-OSS). Нужен project_id.',
+      id: 'mws', label: 'MWS Cloud (GPT Model Hub)',
+      keyPlaceholder: 'sk-...', keyHint: 'mws.ru → GPT Model Hub → API-ключ',
+      description: 'MWS Cloud GPT Model Hub. Open-source модели. Нужен project_id.',
       models: [
         'qwen3.6-35b-a3b',
         'qwen3-32b',
@@ -1387,29 +1424,18 @@
         'gpt-oss-20b',
         'deepseek-r1-distill-qwen-32b'
       ],
-      supportsVision: false,
-      noKey: false,
-      requiresFolderId: false,
-      requiresProjectId: true,
+      supportsVision: false, noKey: false,
+      requiresFolderId: false, requiresProjectId: true,
       buildRequest: function (prompt, img, mime, o) {
         const url = 'https://gpt.mwsapis.ru/projects/' +
-          encodeURIComponent(o.projectId) +
-          '/openai/v1/chat/completions';
+          encodeURIComponent(o.projectId) + '/openai/v1/chat/completions';
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
         messages.push({ role: 'user', content: prompt });
         return {
           url: url,
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + o.apiKey
-          },
-          body: {
-            model: o.model,
-            messages: messages,
-            max_tokens: 2048,
-            temperature: 0.7
-          }
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + o.apiKey },
+          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 }
         };
       },
       parseResponse: function (data) {
@@ -1419,6 +1445,10 @@
       }
     }
   };
+
+  /* ------------------------------------------------------------------------
+     19. ЕДИНЫЙ ВЫЗОВ ИИ
+     ------------------------------------------------------------------------ */
 
   async function callAI(prompt, imageBase64, imageMime) {
     const settings = state.settings;
@@ -1445,35 +1475,41 @@
       projectId: projectId
     });
 
-    const res = await fetch(req.url, {
-      method: 'POST',
-      headers: req.headers,
-      body: JSON.stringify(req.body)
-    });
+    try {
+      const res = await fetch(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) });
 
-    if (!res.ok) {
-      let errText = '';
-      try { errText = await res.text(); } catch (_) {}
-      throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 200));
+      if (!res.ok) {
+        let errText = '';
+        try { errText = await res.text(); } catch (_) {}
+        const shortErr = errText.length > 200 ? errText.slice(0, 200) + '…' : errText;
+        setApiStatus('error', 'HTTP ' + res.status);
+        throw new Error('HTTP ' + res.status + ': ' + shortErr);
+      }
+
+      const data = await res.json();
+      const text = provider.parseResponse(data);
+      if (!text) {
+        setApiStatus('error', 'Пустой ответ');
+        throw new Error('EMPTY_RESPONSE');
+      }
+      setApiStatus('ok', 'OK');
+      return text;
+    } catch (err) {
+      if (err.message && err.message.indexOf('HTTP') !== 0 && err.message.indexOf('EMPTY') !== 0) {
+        setApiStatus('error', err.message);
+      }
+      throw err;
     }
-
-    const data = await res.json();
-    const text = provider.parseResponse(data);
-    if (!text) throw new Error('EMPTY_RESPONSE');
-    return text;
   }
 
   async function callAIStructured(prompt) {
     const text = await callAI(prompt);
     let cleaned = text.trim();
     cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-    try {
-      return JSON.parse(cleaned);
-    } catch (e) {
+    try { return JSON.parse(cleaned); }
+    catch (e) {
       const match = cleaned.match(/\{[\s\S]*\}/);
-      if (match) {
-        try { return JSON.parse(match[0]); } catch (e2) {}
-      }
+      if (match) { try { return JSON.parse(match[0]); } catch (e2) {} }
       throw new Error('INVALID_JSON');
     }
   }
@@ -1514,31 +1550,21 @@
     const providerId = DOM.selectProvider.value;
     const provider = AI_PROVIDERS[providerId];
     if (!provider) return;
-
     if (!state.settings.providers) state.settings.providers = {};
     if (!state.settings.providers[providerId]) state.settings.providers[providerId] = {};
     const p = state.settings.providers[providerId];
 
     DOM.providerHint.textContent = provider.description || '';
-
     DOM.inputApiKey.value = p.apiKey || '';
     DOM.inputApiKey.placeholder = provider.keyPlaceholder || 'sk-...';
     DOM.inputApiKey.disabled = !!provider.noKey;
     DOM.keyHint.textContent = provider.keyHint || '';
 
-    if (DOM.fieldFolderId) {
-      DOM.fieldFolderId.style.display = provider.requiresFolderId ? '' : 'none';
-    }
-    if (DOM.inputFolderId) {
-      DOM.inputFolderId.value = p.folderId || '';
-    }
+    if (DOM.fieldFolderId) DOM.fieldFolderId.style.display = provider.requiresFolderId ? '' : 'none';
+    if (DOM.inputFolderId) DOM.inputFolderId.value = p.folderId || '';
 
-    if (DOM.fieldProjectId) {
-      DOM.fieldProjectId.style.display = provider.requiresProjectId ? '' : 'none';
-    }
-    if (DOM.inputProjectId) {
-      DOM.inputProjectId.value = p.projectId || '';
-    }
+    if (DOM.fieldProjectId) DOM.fieldProjectId.style.display = provider.requiresProjectId ? '' : 'none';
+    if (DOM.inputProjectId) DOM.inputProjectId.value = p.projectId || '';
 
     DOM.selectModel.innerHTML = '';
     let modelFound = false;
@@ -1559,7 +1585,7 @@
 
     let hint = provider.supportsVision
       ? '✓ Поддерживает изображения'
-      : '✗ Без изображений — фото уйдёт в офлайн-парсер';
+      : '✗ Без изображений — фото пойдёт через локальный OCR';
     if (provider.requiresFolderId) hint += ' · Требуется Folder ID';
     if (provider.requiresProjectId) hint += ' · Требуется Project ID';
     DOM.modelHint.textContent = hint;
@@ -1574,26 +1600,67 @@
         apiKey: (DOM.inputApiKey.value || '').trim(),
         model: DOM.selectModel.value
       };
-      if (oldProvider.requiresFolderId) {
-        pSettings.folderId = (DOM.inputFolderId.value || '').trim();
-      }
-      if (oldProvider.requiresProjectId) {
-        pSettings.projectId = (DOM.inputProjectId.value || '').trim();
-      }
+      if (oldProvider.requiresFolderId) pSettings.folderId = (DOM.inputFolderId.value || '').trim();
+      if (oldProvider.requiresProjectId) pSettings.projectId = (DOM.inputProjectId.value || '').trim();
       state.settings.providers[oldProviderId] = pSettings;
     }
     state.settings.activeProvider = DOM.selectProvider.value;
     fillProviderUI();
+    showTestResult('', '');
     window.JarvisAudio.tabSwitch();
   }
 
   /* ------------------------------------------------------------------------
-     18. ОФЛАЙН-ПАРСЕР
+     20. ОФЛАЙН-ПАРСЕР (async, с проектами и встречами)
      ------------------------------------------------------------------------ */
 
-  function offlineParse(text) {
+  function _parseDeadline(line, now) {
+    const dayOffsets = [
+      { re: /завтра/i, offset: 1 },
+      { re: /послезавтра/i, offset: 2 },
+      { re: /сегодня/i, offset: 0 }
+    ];
+    for (let i = 0; i < dayOffsets.length; i++) {
+      if (dayOffsets[i].re.test(line)) {
+        const d = new Date(now);
+        d.setDate(d.getDate() + dayOffsets[i].offset);
+        const tm = line.match(/в\s+(\d{1,2})[:.](\d{2})/);
+        if (tm) d.setHours(parseInt(tm[1], 10), parseInt(tm[2], 10), 0, 0);
+        else d.setHours(18, 0, 0, 0);
+        return d.toISOString();
+      }
+    }
+    const weekdays = [
+      { name: 'понедельник', day: 1 }, { name: 'вторник', day: 2 },
+      { name: 'среду', day: 3 }, { name: 'четверг', day: 4 },
+      { name: 'пятницу', day: 5 }, { name: 'субботу', day: 6 },
+      { name: 'воскресенье', day: 0 }
+    ];
+    for (let i = 0; i < weekdays.length; i++) {
+      if (new RegExp(weekdays[i].name, 'i').test(line)) {
+        const d = new Date(now);
+        let diff = weekdays[i].day - d.getDay();
+        if (diff <= 0) diff += 7;
+        d.setDate(d.getDate() + diff);
+        d.setHours(18, 0, 0, 0);
+        return d.toISOString();
+      }
+    }
+    const tm = line.match(/в\s+(\d{1,2})[:.](\d{2})/);
+    if (tm) {
+      const d = new Date(now);
+      d.setHours(parseInt(tm[1], 10), parseInt(tm[2], 10), 0, 0);
+      if (d.getTime() < now.getTime()) d.setDate(d.getDate() + 1);
+      return d.toISOString();
+    }
+    return null;
+  }
+
+  async function offlineParse(text) {
+    const projects = await window.JarvisStorage.getAll('projects');
     const tasks = [];
-    if (!text) return { tasks: tasks };
+    const meetings = [];
+    if (!text) return { tasks: tasks, meetings: meetings };
 
     const lines = text.split(/[.\n;!?]+/).map(function (l) { return l.trim(); }).filter(Boolean);
     const now = new Date();
@@ -1602,92 +1669,82 @@
       const line = lines[i];
       if (!line || line.length < 3) continue;
 
-      const task = {
-        title: line,
-        priority: 'medium',
-        deadline: null,
-        projectName: null
-      };
+      const isMeeting = /встреч|созвон|звонок|митинг|переговор|собеседован/i.test(line);
 
-      if (/\b(срочно|важно|критично|asap|high)\b/i.test(line)) {
-        task.priority = 'high';
-      } else if (/\b(низкий|потом|неважно|low)\b/i.test(line)) {
-        task.priority = 'low';
-      }
-
-      const dayOffsets = [
-        { re: /завтра/i, offset: 1 },
-        { re: /послезавтра/i, offset: 2 },
-        { re: /сегодня/i, offset: 0 }
-      ];
-
-      let deadlineSet = false;
-      for (let j = 0; j < dayOffsets.length; j++) {
-        if (dayOffsets[j].re.test(line)) {
-          const d = new Date(now);
-          d.setDate(d.getDate() + dayOffsets[j].offset);
-          const timeMatch = line.match(/в\s+(\d{1,2})[:.](\d{2})/);
-          if (timeMatch) {
-            d.setHours(parseInt(timeMatch[1], 10), parseInt(timeMatch[2], 10), 0, 0);
-          } else {
-            d.setHours(18, 0, 0, 0);
-          }
-          task.deadline = d.toISOString();
-          deadlineSet = true;
+      let projectId = null;
+      for (let j = 0; j < projects.length; j++) {
+        const p = projects[j];
+        if (p.name && line.toLowerCase().indexOf(p.name.toLowerCase()) !== -1) {
+          projectId = p.id;
           break;
         }
       }
 
-      if (!deadlineSet) {
-        const weekdays = [
-          { name: 'понедельник', day: 1 },
-          { name: 'вторник', day: 2 },
-          { name: 'среду', day: 3 },
-          { name: 'четверг', day: 4 },
-          { name: 'пятницу', day: 5 },
-          { name: 'субботу', day: 6 },
-          { name: 'воскресенье', day: 0 }
-        ];
-        for (let k = 0; k < weekdays.length; k++) {
-          if (new RegExp(weekdays[k].name, 'i').test(line)) {
-            const d = new Date(now);
-            let diff = weekdays[k].day - d.getDay();
-            if (diff <= 0) diff += 7;
-            d.setDate(d.getDate() + diff);
-            d.setHours(18, 0, 0, 0);
-            task.deadline = d.toISOString();
-            deadlineSet = true;
-            break;
-          }
-        }
-      }
+      const deadline = _parseDeadline(line, now);
+      let priority = 'medium';
+      if (/\b(срочно|важно|критично|asap|high)\b/i.test(line)) priority = 'high';
+      else if (/\b(низкий|потом|неважно|low)\b/i.test(line)) priority = 'low';
 
-      const timeOnlyMatch = line.match(/в\s+(\d{1,2})[:.](\d{2})/);
-      if (!deadlineSet && timeOnlyMatch) {
-        const d = new Date(now);
-        d.setHours(parseInt(timeOnlyMatch[1], 10), parseInt(timeOnlyMatch[2], 10), 0, 0);
-        if (d.getTime() < now.getTime()) d.setDate(d.getDate() + 1);
-        task.deadline = d.toISOString();
+      if (isMeeting) {
+        meetings.push({
+          title: line,
+          topic: line,
+          participants: [],
+          date: deadline || window.JarvisStorage.nowISO(),
+          projectId: projectId
+        });
+      } else {
+        tasks.push({
+          title: line,
+          priority: priority,
+          deadline: deadline,
+          projectId: projectId,
+          action: 'create'
+        });
       }
-
-      tasks.push(task);
     }
-
-    return { tasks: tasks };
+    return { tasks: tasks, meetings: meetings };
   }
 
   /* ------------------------------------------------------------------------
-     19. ПРИМЕНЕНИЕ ЗАДАЧ (УМНОЕ БЕЗ ДУБЛЕЙ)
+     21. ПРИМЕНЕНИЕ ЗАДАЧ + ВСТРЕЧ
      ------------------------------------------------------------------------ */
 
   async function applyParsedTasks(parsed) {
     const existingTasks = await window.JarvisStorage.getAll('tasks');
     const existingProjects = await window.JarvisStorage.getAll('projects');
+    const existingMeetings = await window.JarvisStorage.getAll('meetings');
 
     const taskList = parsed && Array.isArray(parsed.tasks) ? parsed.tasks : [];
-    let created = 0;
-    let updated = 0;
+    const meetingList = parsed && Array.isArray(parsed.meetings) ? parsed.meetings : [];
+    let created = 0, updated = 0;
 
+    /* Встречи */
+    for (let i = 0; i < meetingList.length; i++) {
+      const m = meetingList[i];
+      if (!m || !m.title) continue;
+      const dup = existingMeetings.find(function (em) {
+        return similarity((em.title || '').toLowerCase(), m.title.toLowerCase()) > 0.6;
+      });
+      if (dup) continue;
+      const newMeeting = {
+        id: window.JarvisStorage.genId(),
+        title: m.title,
+        topic: m.topic || m.title,
+        participants: m.participants || [],
+        date: m.date || window.JarvisStorage.nowISO(),
+        lastSummary: m.lastSummary || '',
+        openQuestions: m.openQuestions || [],
+        projectId: m.projectId || null,
+        createdAt: window.JarvisStorage.nowISO(),
+        updatedAt: window.JarvisStorage.nowISO()
+      };
+      await window.JarvisStorage.put('meetings', newMeeting);
+      existingMeetings.push(newMeeting);
+      created++;
+    }
+
+    /* Задачи */
     for (let i = 0; i < taskList.length; i++) {
       const item = taskList[i];
       if (!item || !item.title) continue;
@@ -1701,6 +1758,7 @@
           if (item.deadline !== undefined) existing.deadline = item.deadline;
           if (typeof item.done === 'boolean') existing.done = item.done;
           if (item.tip) existing.tip = item.tip;
+          if (item.projectId) existing.projectId = item.projectId;
           existing.updatedAt = window.JarvisStorage.nowISO();
           await window.JarvisStorage.put('tasks', existing);
           updated++;
@@ -1711,60 +1769,60 @@
       const matched = existingTasks.find(function (t) {
         return similarity((t.title || '').toLowerCase(), title.toLowerCase()) > 0.6;
       });
-
       if (matched) {
         if (item.priority) matched.priority = item.priority;
         if (item.deadline) matched.deadline = item.deadline;
         if (typeof item.done === 'boolean') matched.done = item.done;
         if (item.tip) matched.tip = item.tip;
+        if (item.projectId) matched.projectId = item.projectId;
         matched.updatedAt = window.JarvisStorage.nowISO();
         await window.JarvisStorage.put('tasks', matched);
         updated++;
-      } else {
-        let projectId = item.projectId || null;
-        if (!projectId && item.projectName) {
-          const foundProject = existingProjects.find(function (p) {
-            return (p.name || '').toLowerCase().indexOf(String(item.projectName).toLowerCase()) !== -1;
-          });
-          if (foundProject) {
-            projectId = foundProject.id;
-          } else {
-            const newProject = {
-              id: window.JarvisStorage.genId(),
-              name: String(item.projectName),
-              dept: item.projectDept || '',
-              description: '',
-              createdAt: window.JarvisStorage.nowISO(),
-              updatedAt: window.JarvisStorage.nowISO()
-            };
-            await window.JarvisStorage.put('projects', newProject);
-            existingProjects.push(newProject);
-            projectId = newProject.id;
-          }
-        }
-
-        const newTask = {
-          id: window.JarvisStorage.genId(),
-          projectId: projectId,
-          title: title,
-          done: false,
-          priority: item.priority || 'medium',
-          deadline: item.deadline || null,
-          tip: item.tip || null,
-          createdAt: window.JarvisStorage.nowISO(),
-          updatedAt: window.JarvisStorage.nowISO()
-        };
-        await window.JarvisStorage.put('tasks', newTask);
-        existingTasks.push(newTask);
-        created++;
+        continue;
       }
+
+      let projectId = item.projectId || null;
+      if (!projectId && item.projectName) {
+        const found = existingProjects.find(function (p) {
+          return (p.name || '').toLowerCase().indexOf(String(item.projectName).toLowerCase()) !== -1;
+        });
+        if (found) projectId = found.id;
+        else {
+          const np = {
+            id: window.JarvisStorage.genId(),
+            name: String(item.projectName),
+            dept: item.projectDept || '',
+            description: '',
+            createdAt: window.JarvisStorage.nowISO(),
+            updatedAt: window.JarvisStorage.nowISO()
+          };
+          await window.JarvisStorage.put('projects', np);
+          existingProjects.push(np);
+          projectId = np.id;
+        }
+      }
+
+      const newTask = {
+        id: window.JarvisStorage.genId(),
+        projectId: projectId,
+        title: title,
+        done: false,
+        priority: item.priority || 'medium',
+        deadline: item.deadline || null,
+        tip: item.tip || null,
+        createdAt: window.JarvisStorage.nowISO(),
+        updatedAt: window.JarvisStorage.nowISO()
+      };
+      await window.JarvisStorage.put('tasks', newTask);
+      existingTasks.push(newTask);
+      created++;
     }
 
     return { created: created, updated: updated };
   }
 
   /* ------------------------------------------------------------------------
-     20. ОБРАБОТКА ПОЛЬЗОВАТЕЛЬСКОГО ВВОДА
+     22. ОБРАБОТКА ВВОДА
      ------------------------------------------------------------------------ */
 
   async function processUserInput(text, imageBase64, imageMime) {
@@ -1777,7 +1835,6 @@
 
     toast('Анализирую...', 'info', 2000);
     setReactorState('listening');
-
     let parsed = null;
 
     try {
@@ -1788,75 +1845,48 @@
         try {
           const existingTasks = await window.JarvisStorage.getAll('tasks');
           const existingProjects = await window.JarvisStorage.getAll('projects');
-
           const contextTasks = existingTasks.slice(0, 50).map(function (t) {
-            return {
-              id: t.id,
-              title: t.title,
-              projectId: t.projectId,
-              done: !!t.done,
-              priority: t.priority
-            };
+            return { id: t.id, title: t.title, projectId: t.projectId, done: !!t.done, priority: t.priority };
           });
-
-          const contextProjects = existingProjects.map(function (p) {
-            return { id: p.id, name: p.name };
-          });
+          const contextProjects = existingProjects.map(function (p) { return { id: p.id, name: p.name }; });
 
           const visionOk = !imageBase64 || activeProviderSupportsVision();
           const useImage = imageBase64 && visionOk ? imageBase64 : null;
 
-          let prompt =
-            'Ты — Jarvis. Пользователь ввёл:\n"' + processedText + '"\n\n';
-
-          if (useImage) {
-            prompt += 'Также приложено изображение. Проанализируй его содержимое и извлеки задачи/события.\n\n';
-          } else if (imageBase64 && !visionOk) {
-            prompt += '(Изображение приложено, но текущий провайдер его не обрабатывает — работай только с текстом.)\n\n';
-          }
+          let prompt = 'Ты — Jarvis. Пользователь ввёл:\n"' + processedText + '"\n\n';
+          if (useImage) prompt += 'Также приложено изображение. Проанализируй его и извлеки задачи/события.\n\n';
+          else if (imageBase64 && !visionOk) prompt += '(Изображение приложено, но текущий провайдер его не обрабатывает — работай только с текстом.)\n\n';
 
           prompt +=
-            'Существующие задачи (для обновления без дублей):\n' +
-            JSON.stringify(contextTasks) + '\n\n' +
-            'Существующие проекты:\n' +
-            JSON.stringify(contextProjects) + '\n\n' +
-            'Задача: извлеки из ввода пользователя задачи/события. Если это обновление существующей задачи — используй её id как existingId и action: "update". Если новая — action: "create". Если упомянут проект — укажи projectName (может быть новым).\n\n' +
+            'Существующие задачи:\n' + JSON.stringify(contextTasks) + '\n\n' +
+            'Существующие проекты:\n' + JSON.stringify(contextProjects) + '\n\n' +
+            'Извлеки задачи/события. Если это обновление существующей задачи — используй её id как existingId и action: "update". Если новая — action: "create". Если упомянут проект — укажи projectName.\n\n' +
             'Формат ответа (строгий JSON):\n' +
             '{\n' +
-            '  "tasks": [\n' +
-            '    {\n' +
-            '      "title": "название задачи",\n' +
-            '      "projectName": "название проекта или null",\n' +
-            '      "priority": "high|medium|low",\n' +
-            '      "deadline": "ISO-дата или null",\n' +
-            '      "action": "create|update",\n' +
-            '      "existingId": "id или null",\n' +
-            '      "tip": ["шаг 1", "шаг 2"] или null\n' +
-            '    }\n' +
-            '  ],\n' +
-            '  "reply": "краткий ответ пользователю (1-2 предложения)"\n' +
+            '  "tasks": [{"title":"название","projectName":"название или null","priority":"high|medium|low","deadline":"ISO-дата или null","action":"create|update","existingId":"id или null","tip":["шаг 1","шаг 2"] или null}],\n' +
+            '  "meetings": [{"title":"название","topic":"тема","date":"ISO-дата","participants":["..."],"projectName":"или null"}],\n' +
+            '  "reply": "краткий ответ (1-2 предложения)"\n' +
             '}';
 
           if (useImage) {
             const raw = await callAI(prompt, useImage, imageMime);
             let cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-            try {
-              parsed = JSON.parse(cleaned);
-            } catch (e) {
+            try { parsed = JSON.parse(cleaned); }
+            catch (e) {
               const match = cleaned.match(/\{[\s\S]*\}/);
               if (match) parsed = JSON.parse(match[0]);
             }
           } else {
-            parsed = await callAIStructured(prompt + '\n\nВерни ТОЛЬКО валидный JSON без markdown-обёртки, без пояснений.');
+            parsed = await callAIStructured(prompt + '\n\nВерни ТОЛЬКО валидный JSON без markdown-обёртки.');
           }
         } catch (aiErr) {
-          log('warn', 'AI не сработал (' + aiErr.message + '), перехожу на офлайн-парсер');
+          log('warn', 'AI не сработал (' + aiErr.message + '), офлайн-парсер');
           parsed = null;
         }
       }
 
       if (!parsed && processedText) {
-        parsed = offlineParse(processedText);
+        parsed = await offlineParse(processedText);
         log('info', 'Использован офлайн-парсер');
       }
 
@@ -1867,23 +1897,19 @@
       }
 
       const result = await applyParsedTasks(parsed);
-
       const reply = (parsed && parsed.reply) || (
-        'Создано задач: ' + result.created +
-        (result.updated ? '. Обновлено: ' + result.updated : '') + '.'
+        'Создано: ' + result.created + (result.updated ? '. Обновлено: ' + result.updated : '') + '.'
       );
 
       toast(reply, 'success', 4000);
-      log('info', 'Обработка ввода: создано ' + result.created + ', обновлено ' + result.updated);
+      log('info', 'Обработка: создано ' + result.created + ', обновлено ' + result.updated);
 
       if (state.settings.voiceEnabled !== false) {
         window.JarvisAudio.speech.speak(reply);
       }
 
       await refreshCurrentPanel();
-      if (state.currentProjectId) {
-        await renderProjectDetailBody(state.currentProjectId);
-      }
+      if (state.currentProjectId) await renderProjectDetailBody(state.currentProjectId);
 
     } catch (err) {
       log('error', 'Ошибка обработки: ' + err.message);
@@ -1895,37 +1921,69 @@
   }
 
   /* ------------------------------------------------------------------------
-     21. ГОЛОСОВОЙ ВВОД
+     23. ГОЛОС (с HTTPS-проверкой, разрешениями, таймаутом)
      ------------------------------------------------------------------------ */
 
   function startVoice() {
     if (state.listening) return;
 
-    if (!window.JarvisAudio.recognition.available()) {
-      toast('Распознавание речи не поддерживается браузером', 'error');
+    const host = window.location.hostname;
+    const isSecure = window.location.protocol === 'https:' ||
+                     host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+    if (!isSecure) {
+      toast('🎙 Голос работает только на HTTPS или localhost. Откройте приложение по https:// или http://localhost.', 'error', 7000);
+      log('error', 'Голос: небезопасный контекст');
       return;
     }
 
+    if (!window.JarvisAudio.recognition.available()) {
+      toast('🎙 Этот браузер не поддерживает распознавание речи. Используйте Chrome / Edge / Safari — или введите текст (⌨️).', 'error', 7000);
+      log('error', 'SpeechRecognition не поддерживается');
+      return;
+    }
+
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'microphone' }).then(function (st) {
+        if (st.state === 'denied') {
+          toast('🎙 Микрофон запрещён. Разрешите в настройках браузера.', 'error', 6000);
+          log('error', 'Микрофон запрещён');
+          return;
+        }
+        _doStartVoice();
+      }).catch(function () { _doStartVoice(); });
+    } else {
+      _doStartVoice();
+    }
+  }
+
+  function _doStartVoice() {
     state.listening = true;
     updateReactorState();
-
     DOM.btnVoice.classList.add('recording');
     DOM.statusIndicator.textContent = 'СЛУШАЮ...';
     window.JarvisAudio.listenStart();
+
+    if (state.voiceTimeout) clearTimeout(state.voiceTimeout);
+    state.voiceTimeout = setTimeout(function () {
+      if (state.listening) {
+        toast('⏱ Время ожидания истекло', 'warn', 2000);
+        stopVoice();
+      }
+    }, 15000);
+
     _startRecognitionLoop();
   }
 
   function _startRecognitionLoop() {
     if (!state.listening) return;
 
-    window.JarvisAudio.recognition.start({
+    const ok = window.JarvisAudio.recognition.start({
       onResult: function (text, isFinal) {
+        if (!isFinal && text) DOM.statusIndicator.textContent = '... ' + text.slice(-25);
         if (isFinal && text && state.listening) {
           const captured = text;
           state.listening = false;
-          setTimeout(function () {
-            _finishRecognition(captured);
-          }, 50);
+          setTimeout(function () { _finishRecognition(captured); }, 50);
         }
       },
       onWakeWord: function () {
@@ -1933,9 +1991,17 @@
         window.JarvisAudio.success();
       },
       onError: function (err) {
-        if (err.error === 'no-speech') return;
-        if (err.error === 'aborted') return;
-        log('error', 'Ошибка распознавания: ' + err.error);
+        log('error', 'Recognition error: ' + err.error);
+        if (err.error === 'not-allowed' || err.error === 'service-not-allowed') {
+          toast('🎙 Нет доступа к микрофону. Разрешите в настройках браузера.', 'error', 6000);
+          stopVoice();
+          return;
+        }
+        if (err.error === 'network') {
+          toast('🎙 Ошибка сети при распознавании', 'error', 4000);
+          stopVoice();
+          return;
+        }
       },
       onEnd: function () {
         if (state.listening) {
@@ -1947,22 +2013,24 @@
         }
       }
     });
+
+    if (!ok) {
+      log('error', 'recognition.start вернул false');
+      toast('🎙 Не удалось запустить распознавание. Проверьте микрофон.', 'error', 5000);
+      stopVoice();
+    }
   }
 
   function _finishRecognition(capturedText) {
     state.listening = false;
-    if (recognitionRestartTimer) {
-      clearTimeout(recognitionRestartTimer);
-      recognitionRestartTimer = null;
-    }
+    if (state.voiceTimeout) { clearTimeout(state.voiceTimeout); state.voiceTimeout = null; }
+    if (recognitionRestartTimer) { clearTimeout(recognitionRestartTimer); recognitionRestartTimer = null; }
     updateReactorState();
     DOM.btnVoice.classList.remove('recording');
     DOM.statusIndicator.textContent = 'ГОТОВ';
     window.JarvisAudio.listenStop();
     try { window.JarvisAudio.recognition.abort(); } catch (_) {}
-    if (capturedText) {
-      processUserInput(capturedText);
-    }
+    if (capturedText) processUserInput(capturedText);
   }
 
   function stopVoice() {
@@ -1975,8 +2043,36 @@
   }
 
   /* ------------------------------------------------------------------------
-     22. КАМЕРА / ФОТО
+     24. КАМЕРА + OCR (Tesseract.js)
      ------------------------------------------------------------------------ */
+
+  async function loadTesseract() {
+    if (window.Tesseract) return window.Tesseract;
+    return new Promise(function (resolve, reject) {
+      function tryLoad(url, onFail) {
+        const s = document.createElement('script');
+        s.src = url;
+        s.onload = function () { if (window.Tesseract) resolve(window.Tesseract); else onFail(); };
+        s.onerror = onFail;
+        document.head.appendChild(s);
+      }
+      tryLoad(
+        'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
+        function () {
+          tryLoad(
+            'https://unpkg.com/tesseract.js@5/dist/tesseract.min.js',
+            function () { reject(new Error('OCR load failed from both CDNs')); }
+          );
+        }
+      );
+    });
+  }
+
+  async function ocrImage(file) {
+    const T = await loadTesseract();
+    const result = await T.recognize(file, 'rus+eng');
+    return (result && result.data && result.data.text) || '';
+  }
 
   function openCamera() {
     if (!DOM.inputCamera) return;
@@ -1987,27 +2083,44 @@
   async function handleCameraFile(event) {
     const file = event.target.files && event.target.files[0];
     if (!file) return;
-
     if (!file.type || file.type.indexOf('image/') !== 0) {
       toast('Файл не является изображением', 'error');
       return;
     }
 
-    let base64;
+    let base64Data = null;
     try {
-      base64 = await fileToBase64(file);
+      const b64 = await fileToBase64(file);
+      base64Data = b64.split(',')[1] || b64;
     } catch (e) {
       toast('Не удалось прочитать файл', 'error');
       return;
     }
 
-    const base64Data = base64.split(',')[1] || base64;
-
     let caption = '';
     try {
       caption = window.prompt('Опишите, что нужно сделать с изображением (или оставьте пустым):', '') || '';
-    } catch (_) {
-      caption = '';
+    } catch (_) { caption = ''; }
+
+    const activeId = state.settings.activeProvider || 'deepseek';
+    const provider = AI_PROVIDERS[activeId];
+    const useVision = !!(provider && provider.supportsVision);
+
+    if (!useVision) {
+      toast('Распознаю текст с фото (OCR)...', 'info', 4000);
+      try {
+        const ocrText = await ocrImage(file);
+        if (ocrText && ocrText.trim()) {
+          caption = (caption ? caption + '\n' : '') + ocrText.trim();
+          toast('Текст с фото распознан', 'success', 2500);
+        } else {
+          toast('Текст на фото не найден', 'warn', 3000);
+        }
+      } catch (e) {
+        log('warn', 'OCR failed: ' + e.message);
+        toast('OCR не сработал (нужен интернет для загрузки). Задача создана по вашему комментарию.', 'warn', 4000);
+      }
+      base64Data = null;
     }
 
     await processUserInput(
@@ -2027,7 +2140,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     23. МОДАЛЬНЫЕ ОКНА
+     25. МОДАЛЬНЫЕ ОКНА
      ------------------------------------------------------------------------ */
 
   function openManualInput() {
@@ -2036,6 +2149,7 @@
     DOM.formNewProject.classList.add('hidden');
     DOM.modalInput.classList.remove('hidden');
     DOM.textareaManual.value = '';
+    DOM.textareaManual.placeholder = 'Например: Завтра в 10:00 встреча с Ивановым, обсудить запуск продукта. Подготовить презентацию к четвергу.';
     setTimeout(function () { DOM.textareaManual.focus(); }, 100);
   }
 
@@ -2065,11 +2179,7 @@
   async function handleNewProjectSubmit(event) {
     event.preventDefault();
     const name = DOM.inputProjectName.value.trim();
-    if (!name) {
-      toast('Введите название проекта', 'error');
-      return;
-    }
-
+    if (!name) { toast('Введите название проекта', 'error'); return; }
     const project = {
       id: window.JarvisStorage.genId(),
       name: name,
@@ -2078,7 +2188,6 @@
       createdAt: window.JarvisStorage.nowISO(),
       updatedAt: window.JarvisStorage.nowISO()
     };
-
     await window.JarvisStorage.put('projects', project);
     closeModal();
     window.JarvisAudio.success();
@@ -2087,35 +2196,8 @@
     await renderProjects();
   }
 
-  async function deleteCurrentProject() {
-    if (!state.currentProjectId) return;
-    const project = await window.JarvisStorage.get('projects', state.currentProjectId);
-    if (!project) return;
-
-    let confirmed = false;
-    try {
-      confirmed = window.confirm('Удалить проект "' + (project.name || '') + '" и все его задачи?');
-    } catch (_) {
-      confirmed = true;
-    }
-    if (!confirmed) return;
-
-    const tasks = await window.JarvisStorage.getAll('tasks');
-    const projectTasks = tasks.filter(function (t) { return t.projectId === state.currentProjectId; });
-    for (let i = 0; i < projectTasks.length; i++) {
-      await window.JarvisStorage.remove('tasks', projectTasks[i].id);
-    }
-    await window.JarvisStorage.remove('projects', state.currentProjectId);
-
-    closeProjectDetail();
-    window.JarvisAudio.success();
-    toast('Проект удалён', 'success');
-    log('info', 'Удалён проект: ' + (project.name || ''));
-    await renderProjects();
-  }
-
   /* ------------------------------------------------------------------------
-     24. БЭКАП
+     26. БЭКАП
      ------------------------------------------------------------------------ */
 
   async function exportBackup() {
@@ -2131,7 +2213,6 @@
       a.click();
       document.body.removeChild(a);
       setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-
       window.JarvisAudio.success();
       toast('Бэкап скачан', 'success');
       log('info', 'Экспортирован бэкап');
@@ -2143,38 +2224,32 @@
   async function importBackup(event) {
     const file = event.target.files && event.target.files[0];
     if (!file) return;
-
     try {
       const text = await file.text();
       const result = await window.JarvisStorage.importBackup(text);
-
       if (!result || !result.ok) {
         toast('Ошибка импорта: ' + (result ? result.error : 'unknown'), 'error');
         event.target.value = '';
         return;
       }
-
       window.JarvisAudio.success();
       toast('Бэкап восстановлен', 'success');
       log('info', 'Импортирован бэкап');
-
       await loadSettings();
       await refreshCurrentPanel();
     } catch (e) {
       toast('Ошибка импорта: ' + e.message, 'error');
     }
-
     event.target.value = '';
   }
 
   /* ------------------------------------------------------------------------
-     25. ОЗВУЧКА СВОДКИ
+     27. ОЗВУЧКА СВОДКИ
      ------------------------------------------------------------------------ */
 
   async function voiceSummary() {
     const tasks = await window.JarvisStorage.getAll('tasks');
     const projects = await window.JarvisStorage.getAll('projects');
-
     const active = tasks.filter(function (t) { return !t.done; });
     const overdue = active.filter(function (t) { return isOverdue(t.deadline); });
     const dueSoon = active.filter(function (t) { return isDueSoon(t.deadline); });
@@ -2184,23 +2259,20 @@
     if (overdue.length) summary += 'Просрочено: ' + overdue.length + '. ';
     if (dueSoon.length) summary += 'Срочно на сегодня: ' + dueSoon.length + '. ';
     summary += 'Проектов: ' + projects.length + '. ';
-
     if (overdue.length) {
       summary += 'Просрочено: ' + overdue.slice(0, 3).map(function (t) { return t.title; }).join(', ') + '. ';
     }
-
     window.JarvisAudio.speech.speak(summary);
     toast('Озвучиваю сводку...', 'info');
   }
 
   /* ------------------------------------------------------------------------
-     26. SERVICE WORKER
+     28. SERVICE WORKER + СЕТЬ
      ------------------------------------------------------------------------ */
 
   function registerSW() {
     if (!('serviceWorker' in navigator)) return;
     if (window.location.protocol === 'file:') return;
-
     window.addEventListener('load', function () {
       navigator.serviceWorker.register('./sw.js').then(function () {
         log('info', 'SW зарегистрирован');
@@ -2210,30 +2282,20 @@
     });
   }
 
-  /* ------------------------------------------------------------------------
-     27. ИНДИКАТОР СЕТИ
-     ------------------------------------------------------------------------ */
-
   function updateNetworkIndicator() {
     const ind = DOM.networkIndicator;
     if (!ind) return;
-    if (navigator.onLine) {
-      ind.classList.remove('offline');
-      ind.title = 'Онлайн';
-    } else {
-      ind.classList.add('offline');
-      ind.title = 'Офлайн';
-    }
+    if (navigator.onLine) { ind.classList.remove('offline'); ind.title = 'Онлайн'; }
+    else { ind.classList.add('offline'); ind.title = 'Офлайн'; }
   }
 
   /* ------------------------------------------------------------------------
-     28. СОХРАНЕНИЕ ТИПА В WIKI
+     29. СОХРАНЕНИЕ ТИПА В WIKI
      ------------------------------------------------------------------------ */
 
   async function saveTaskTipToWiki(taskId) {
     const task = await window.JarvisStorage.get('tasks', taskId);
     if (!task || !task.tip) return;
-
     await window.JarvisStorage.put('wiki', {
       id: window.JarvisStorage.genId(),
       title: task.title || 'Решение',
@@ -2242,21 +2304,19 @@
       tags: [],
       createdAt: window.JarvisStorage.nowISO()
     });
-
     window.JarvisAudio.success();
     toast('Сохранено в Wiki', 'success');
     log('info', 'Совет сохранён в Wiki: ' + (task.title || ''));
   }
 
   /* ------------------------------------------------------------------------
-     29. СОБЫТИЯ
+     30. СОБЫТИЯ
      ------------------------------------------------------------------------ */
 
   function bindEvents() {
     $$('.tab-btn').forEach(function (btn) {
       btn.addEventListener('click', function () { switchTab(btn.dataset.tab); });
     });
-
     $$('.subtab-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const parent = btn.closest('.tab-panel');
@@ -2273,7 +2333,6 @@
     DOM.btnAlarm.addEventListener('click', toggleAlarm);
     DOM.btnNewProject.addEventListener('click', openNewProjectModal);
     DOM.btnVoiceSummary.addEventListener('click', voiceSummary);
-
     DOM.btnBriefingClose.addEventListener('click', closeBriefing);
 
     DOM.btnProjectBack.addEventListener('click', closeProjectDetail);
@@ -2291,6 +2350,20 @@
 
     DOM.selectProvider.addEventListener('change', handleProviderChange);
     DOM.btnSaveSettings.addEventListener('click', saveSettingsFromForm);
+
+    if (DOM.btnTestConnection) {
+      DOM.btnTestConnection.addEventListener('click', testConnection);
+    }
+
+    if (DOM.btnGoToApi) {
+      DOM.btnGoToApi.addEventListener('click', function () {
+        switchTab('system');
+        switchSubtab('system', 'api');
+        setTimeout(function () {
+          if (DOM.inputApiKey) DOM.inputApiKey.focus();
+        }, 300);
+      });
+    }
 
     DOM.selectVoice.addEventListener('change', function () {
       window.JarvisAudio.speech.setVoice(DOM.selectVoice.value);
@@ -2311,6 +2384,30 @@
     });
 
     document.addEventListener('click', async function (e) {
+      const calAdd = e.target.closest('#btn-calendar-add');
+      if (calAdd) {
+        openManualInput();
+        DOM.textareaManual.placeholder = 'Например: Встреча завтра в 15:00 с командой, обсудить запуск';
+        return;
+      }
+
+      const calDel = e.target.closest('[data-calendar-delete]');
+      if (calDel) {
+        const parts = calDel.dataset.calendarDelete.split(':');
+        const type = parts[0];
+        const id = parts.slice(1).join(':');
+        try {
+          if (type === 'task') await window.JarvisStorage.remove('tasks', id);
+          else if (type === 'meeting') await window.JarvisStorage.remove('meetings', id);
+          window.JarvisAudio.click();
+          toast('Удалено', 'success', 2000);
+          await renderCalendar();
+        } catch (err) {
+          toast('Ошибка удаления: ' + err.message, 'error');
+        }
+        return;
+      }
+
       const checkbox = e.target.closest('[data-task-toggle]');
       if (checkbox) {
         e.stopPropagation();
@@ -2366,22 +2463,18 @@
   }
 
   /* ------------------------------------------------------------------------
-     30. ИНИЦИАЛИЗАЦИЯ
+     31. ИНИЦИАЛИЗАЦИЯ
      ------------------------------------------------------------------------ */
 
   async function init() {
     cacheDom();
-
     await window.JarvisStorage.init();
     await loadSettings();
-
     bindEvents();
     updateNetworkIndicator();
     setReactorState('idle');
-
     window.JarvisAudio.setWakeWord('jarvis');
     registerSW();
-
     await renderProjects();
 
     if (window.JarvisStorage.isFallback()) {
