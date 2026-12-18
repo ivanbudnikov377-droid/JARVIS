@@ -1,12 +1,14 @@
 /* ==========================================================================
    JARVIS PWA — storage.js
-   Файл 6/7
+   Файл 6/7 (обновлён: добавлены Яндекс AI Studio и MWS Cloud)
    Назначение:
      - Слой работы с данными: IndexedDB с автоматическим фолбэком
        на localStorage (и на in-memory как последний шанс).
      - Унифицированный CRUD для коллекций: projects, tasks, meetings,
        wiki, ideas, tags, logs.
-     - Настройки (единый документ) и мета-флаги (например, «seeded»).
+     - Настройки (единый документ) с мультипровайдерной схемой
+       {activeProvider, providers: {id: {apiKey, model, [folderId], [projectId]}, ...}}.
+     - Автоматическая миграция старой схемы {apiKey, model} → новая.
      - Стартовый набор демо-данных (идемпотентно).
      - Алгоритм обезличивания персональных данных (anonymizeText).
      - Экспорт/импорт полного JSON-бэкапа.
@@ -44,8 +46,17 @@
   const MAX_LOGS = 300;
 
   const DEFAULT_SETTINGS = {
-    apiKey: '',
-    model: 'gemini-2.5-flash',
+    activeProvider: 'deepseek',
+    providers: {
+      deepseek:   { apiKey: '', model: 'deepseek-chat' },
+      gemini:     { apiKey: '', model: 'gemini-2.5-flash' },
+      claude:     { apiKey: '', model: 'claude-sonnet-4-5' },
+      openai:     { apiKey: '', model: 'gpt-4o-mini' },
+      openrouter: { apiKey: '', model: 'anthropic/claude-sonnet-4' },
+      ollama:     { apiKey: '', model: 'llama3.2' },
+      yandex:     { apiKey: '', model: 'yandexgpt-5-pro/latest', folderId: '' },
+      mws:        { apiKey: '', model: 'qwen3.6-35b-a3b', projectId: '' }
+    },
     systemPrompt:
       'Ты — Jarvis, тактический ИИ-ассистент. Отвечай кратко, по делу, ' +
       'структурируй ответы списками. Помогай пользователю управлять проектами, ' +
@@ -67,7 +78,6 @@
   let initialized = false;
   let initPromise = null;
 
-  /* In-memory хранилище (последний фолбэк) */
   const mem = {
     collections: {},
     settings: null,
@@ -84,17 +94,14 @@
     }
   }
 
-  /** Генерация уникального ID. */
   function genId() {
     return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   }
 
-  /** Текущая ISO-строка времени. */
   function nowISO() {
     return new Date().toISOString();
   }
 
-  /** Текущая метка времени (ms). */
   function now() {
     return Date.now();
   }
@@ -365,7 +372,6 @@
 
   async function getAll(storeName) {
     if (!COLLECTIONS.includes(storeName) && storeName !== 'logs') {
-      /* Разрешаем logs отдельно, остальное — из известных коллекций */
       if (storeName !== 'logs') {
         return [];
       }
@@ -446,7 +452,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     8. НАСТРОЙКИ
+     8. НАСТРОЙКИ (мультипровайдерная схема + миграция)
      ------------------------------------------------------------------------ */
 
   async function getSettings() {
@@ -465,11 +471,61 @@
       stored = mem.settings;
     }
 
-    return Object.assign({}, DEFAULT_SETTINGS, stored || {});
+    const merged = Object.assign({}, DEFAULT_SETTINGS, stored || {});
+
+    /* Глубокое слияние providers: дефолты + сохранённые */
+    merged.providers = Object.assign({}, DEFAULT_SETTINGS.providers);
+    if (stored && stored.providers && typeof stored.providers === 'object') {
+      Object.keys(stored.providers).forEach((id) => {
+        const base = DEFAULT_SETTINGS.providers[id] || { apiKey: '', model: '' };
+        const saved = stored.providers[id] || {};
+        merged.providers[id] = Object.assign({}, base, saved);
+      });
+    }
+
+    /* Миграция старой схемы {apiKey, model} → {activeProvider, providers} */
+    if (stored && stored.apiKey && !stored.providers) {
+      const oldModel = stored.model || '';
+      let oldProvider = 'deepseek';
+      if (/^gemini/i.test(oldModel)) oldProvider = 'gemini';
+      else if (/^claude/i.test(oldModel)) oldProvider = 'claude';
+      else if (/^gpt/i.test(oldModel)) oldProvider = 'openai';
+      else if (/yandexgpt/i.test(oldModel)) oldProvider = 'yandex';
+
+      merged.activeProvider = oldProvider;
+      if (!DEFAULT_SETTINGS.providers[oldProvider]) {
+        merged.providers[oldProvider] = { apiKey: '', model: '' };
+      }
+      merged.providers[oldProvider] = Object.assign(
+        {},
+        merged.providers[oldProvider] || {},
+        {
+          apiKey: stored.apiKey,
+          model: oldModel || DEFAULT_SETTINGS.providers[oldProvider].model
+        }
+      );
+      delete merged.apiKey;
+      delete merged.model;
+      log('Настройки мигрированы: провайдер', oldProvider);
+    }
+
+    return merged;
   }
 
   async function saveSettings(obj) {
-    const merged = Object.assign({}, await getSettings(), obj || {});
+    const current = await getSettings();
+    const incoming = obj || {};
+
+    const merged = Object.assign({}, current, incoming);
+
+    /* Глубокое слияние providers, чтобы не затереть ключи других провайдеров */
+    merged.providers = Object.assign({}, current.providers || {});
+    if (incoming.providers && typeof incoming.providers === 'object') {
+      Object.keys(incoming.providers).forEach((id) => {
+        const base = merged.providers[id] || { apiKey: '', model: '' };
+        merged.providers[id] = Object.assign({}, base, incoming.providers[id] || {});
+      });
+    }
 
     if (db && !usingFallback && !usingMemory) {
       try {
@@ -542,7 +598,6 @@
     try {
       await put('logs', entry);
 
-      /* Обрезка старых логов */
       const all = await getAll('logs');
       if (all.length > MAX_LOGS) {
         all.sort((a, b) => (a.time || 0) - (b.time || 0));
@@ -634,7 +689,7 @@
   async function exportBackup() {
     const backup = {
       format: 'jarvis-backup',
-      version: 1,
+      version: 2,
       exportedAt: nowISO(),
       settings: await getSettings(),
       data: {}
@@ -668,12 +723,10 @@
 
     const data = parsed.data || {};
 
-    /* Очищаем все коллекции */
     for (const name of COLLECTIONS) {
       await clear(name);
     }
 
-    /* Восстанавливаем */
     for (const name of COLLECTIONS) {
       const items = Array.isArray(data[name]) ? data[name] : [];
       for (const item of items) {
@@ -683,12 +736,10 @@
       }
     }
 
-    /* Настройки */
     if (parsed.settings && typeof parsed.settings === 'object') {
       await saveSettings(parsed.settings);
     }
 
-    /* Мета */
     if (parsed.meta && typeof parsed.meta === 'object') {
       if (Object.prototype.hasOwnProperty.call(parsed.meta, 'seeded')) {
         await setMeta('seeded', parsed.meta.seeded);
@@ -740,7 +791,6 @@
     ];
 
     const tasks = [
-      /* --- Запуск продукта X --- */
       {
         id: 't-presentation',
         projectId: 'p-launch-x',
@@ -792,8 +842,6 @@
         createdAt: nowISO(),
         updatedAt: nowISO()
       },
-
-      /* --- Миграция на новую CRM --- */
       {
         id: 't-export-data',
         projectId: 'p-crm-migration',
@@ -829,8 +877,6 @@
         createdAt: nowISO(),
         updatedAt: nowISO()
       },
-
-      /* --- Оптимизация логистики --- */
       {
         id: 't-routes',
         projectId: 'p-logistics',
@@ -948,7 +994,6 @@
       { id: 'tag-product', name: 'Продукт' }
     ];
 
-    /* Запись всех коллекций */
     for (const item of projects) await put('projects', item);
     for (const item of tasks) await put('tasks', item);
     for (const item of meetings) await put('meetings', item);
@@ -971,7 +1016,6 @@
     initialized = true;
 
     initPromise = (async () => {
-      /* 1. Пробуем IndexedDB */
       try {
         const ok = await openIDB();
         if (ok) {
@@ -984,7 +1028,6 @@
         log('init idb failed', e);
       }
 
-      /* 2. Пробуем localStorage */
       if (lsAvailable()) {
         usingFallback = true;
         usingMemory = false;
@@ -993,7 +1036,6 @@
         return true;
       }
 
-      /* 3. In-memory (крайний случай) */
       log('init: falling back to in-memory');
       usingFallback = false;
       usingMemory = true;
@@ -1031,7 +1073,6 @@
       /* Не трогаем настройки — но сейчас их уже очистили */
     }
 
-    /* Сброс in-memory */
     mem.collections = {};
     mem.settings = null;
     mem.meta = {};
@@ -1045,46 +1086,36 @@
      ------------------------------------------------------------------------ */
 
   const JarvisStorage = {
-    /* Lifecycle */
     init,
     isFallback: () => usingFallback,
     isMemory: () => usingMemory,
     isReady: () => initialized,
 
-    /* Generic CRUD */
     getAll,
     get,
     put,
     remove,
     clear,
 
-    /* Settings */
     getSettings,
     saveSettings,
     DEFAULT_SETTINGS,
 
-    /* Meta */
     getMeta,
     setMeta,
 
-    /* Logs */
     addLog,
     getLogs,
 
-    /* Anonymization */
     anonymizeText,
 
-    /* Backup */
     exportBackup,
     importBackup,
 
-    /* Demo */
     seedDemoData,
 
-    /* Danger */
     clearAll,
 
-    /* Utils */
     genId,
     now,
     nowISO,
