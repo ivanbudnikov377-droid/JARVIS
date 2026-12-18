@@ -1377,8 +1377,8 @@
       keyHint: 'console.yandex.cloud → каталог → сервисные аккаунты → API-ключ',
       description: 'Alice AI LLM, YandexGPT 5, gpt-oss. OpenAI-совместимый API, нужен folder_id.',
       models: [
-        'alice-ai-llm/latest',
-        'alice-ai-llm-flash/latest',
+        'aliceai-llm/latest',
+        'aliceai-llm-flash/latest',
         'yandexgpt-5-pro/latest',
         'yandexgpt-5-lite/latest',
         'yandexgpt-4-turbo/latest',
