@@ -1,7 +1,6 @@
 /* ==========================================================================
    JARVIS PWA — app.js
-   Файл 7/7 (исправлены названия моделей Alice AI: aliceai-llm/latest,
-               aliceai-llm-flash/latest)
+   Файл 7/7 (актуализированы модели ИИ на декабрь 2026 + structured output)
    ========================================================================== */
 
 (function () {
@@ -239,6 +238,19 @@
     );
   }
 
+  /**
+   * Нужно ли добавлять response_format: { type: "json_object" } для модели.
+   * Не добавляем для reasoning-моделей (они не поддерживают JSON-mode).
+   */
+  function shouldUseJsonResponseFormat(model) {
+    const m = String(model || '').toLowerCase();
+    if (!m) return true;
+    if (/reasoner|thinking/.test(m)) return false;
+    if (/deepseek-v4-pro/.test(m)) return false;
+    if (/\bo[134](-|$)/.test(m)) return false; /* o3, o4-mini и т.п. */
+    return true;
+  }
+
   /* ------------------------------------------------------------------------
      4. ИНДИКАТОР API
      ------------------------------------------------------------------------ */
@@ -357,7 +369,8 @@
           model: pSettings.model,
           systemPrompt: 'Ты — тестовый ассистент. Отвечай очень коротко.',
           folderId: pSettings.folderId || '',
-          projectId: pSettings.projectId || ''
+          projectId: pSettings.projectId || '',
+          structured: false
         }
       );
 
@@ -1200,25 +1213,47 @@
   }
 
   /* ------------------------------------------------------------------------
-     18. РЕЕСТР ИИ-ПРОВАЙДЕРОВ
+     18. РЕЕСТР ИИ-ПРОВАЙДЕРОВ (декабрь 2026)
      ------------------------------------------------------------------------ */
 
   const AI_PROVIDERS = {
     deepseek: {
       id: 'deepseek', label: 'DeepSeek',
       keyPlaceholder: 'sk-...', keyHint: 'platform.deepseek.com/api_keys',
-      description: 'DeepSeek. Быстро и дёшево. Без изображений.',
-      models: ['deepseek-chat', 'deepseek-reasoner'],
-      supportsVision: false, noKey: false,
+      description: 'DeepSeek V4.1 Flash / V4 Pro. Flash поддерживает vision и thinking-режим.',
+      models: ['deepseek-flash', 'deepseek-v4-pro'],
+      supportsVision: true, noKey: false,
       requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
-        messages.push({ role: 'user', content: prompt });
+        const userContent = [];
+        if (img) {
+          userContent.push({
+            type: 'image_url',
+            image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img }
+          });
+        }
+        userContent.push({ type: 'text', text: prompt });
+        messages.push({
+          role: 'user',
+          content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent
+        });
+
+        const body = {
+          model: o.model,
+          messages: messages,
+          max_tokens: 2048,
+          temperature: 0.7,
+          stream: false
+        };
+        if (o.structured && !img && shouldUseJsonResponseFormat(o.model)) {
+          body.response_format = { type: 'json_object' };
+        }
         return {
           url: 'https://api.deepseek.com/chat/completions',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + o.apiKey },
-          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7, stream: false }
+          body: body
         };
       },
       parseResponse: function (data) {
@@ -1232,7 +1267,14 @@
       id: 'gemini', label: 'Google Gemini',
       keyPlaceholder: 'AIza...', keyHint: 'aistudio.google.com/apikey',
       description: 'Google Gemini. Есть бесплатный тариф, поддерживает изображения.',
-      models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-flash'],
+      models: [
+        'gemini-3-pro-preview',
+        'gemini-2.5-pro',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+        'gemini-2.0-flash-lite'
+      ],
       supportsVision: true, noKey: false,
       requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
@@ -1241,10 +1283,17 @@
         const parts = [];
         if (img) parts.push({ inline_data: { mime_type: mime || 'image/jpeg', data: img } });
         parts.push({ text: prompt });
+        const body = {
+          contents: [{ role: 'user', parts: parts }],
+          systemInstruction: { parts: [{ text: o.systemPrompt || '' }] }
+        };
+        if (o.structured && !img) {
+          body.generationConfig = { responseMimeType: 'application/json' };
+        }
         return {
           url: url,
           headers: { 'Content-Type': 'application/json' },
-          body: { contents: [{ role: 'user', parts: parts }], systemInstruction: { parts: [{ text: o.systemPrompt || '' }] } }
+          body: body
         };
       },
       parseResponse: function (data) {
@@ -1259,7 +1308,7 @@
       id: 'claude', label: 'Anthropic Claude',
       keyPlaceholder: 'sk-ant-...', keyHint: 'console.anthropic.com',
       description: 'Claude от Anthropic. Сильные рассуждения, поддерживает изображения.',
-      models: ['claude-sonnet-4-5', 'claude-opus-4-5', 'claude-haiku-4-5'],
+      models: ['claude-opus-4-5', 'claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-opus-4-1'],
       supportsVision: true, noKey: false,
       requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
@@ -1286,8 +1335,8 @@
     openai: {
       id: 'openai', label: 'OpenAI GPT',
       keyPlaceholder: 'sk-...', keyHint: 'platform.openai.com/api-keys',
-      description: 'OpenAI GPT-4o / GPT-4o-mini. Поддерживает изображения.',
-      models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4-turbo'],
+      description: 'OpenAI GPT-5 / GPT-4.1 / GPT-4o. Поддерживает изображения.',
+      models: ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-4.1', 'gpt-4o-mini', 'gpt-4o'],
       supportsVision: true, noKey: false,
       requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
@@ -1297,10 +1346,15 @@
         if (img) userContent.push({ type: 'image_url', image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img } });
         userContent.push({ type: 'text', text: prompt });
         messages.push({ role: 'user', content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent });
+
+        const body = { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 };
+        if (o.structured && !img && shouldUseJsonResponseFormat(o.model)) {
+          body.response_format = { type: 'json_object' };
+        }
         return {
           url: 'https://api.openai.com/v1/chat/completions',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + o.apiKey },
-          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 }
+          body: body
         };
       },
       parseResponse: function (data) {
@@ -1315,10 +1369,10 @@
       keyPlaceholder: 'sk-or-...', keyHint: 'openrouter.ai/keys',
       description: 'Один ключ — десятки моделей (Claude, GPT, Gemini, DeepSeek...).',
       models: [
-        'anthropic/claude-sonnet-4',
-        'openai/gpt-4o-mini',
+        'anthropic/claude-sonnet-4-5',
+        'openai/gpt-5-mini',
         'google/gemini-2.5-flash',
-        'deepseek/deepseek-chat',
+        'deepseek/deepseek-flash',
         'meta-llama/llama-3.3-70b-instruct'
       ],
       supportsVision: true, noKey: false,
@@ -1330,6 +1384,11 @@
         if (img) userContent.push({ type: 'image_url', image_url: { url: 'data:' + (mime || 'image/jpeg') + ';base64,' + img } });
         userContent.push({ type: 'text', text: prompt });
         messages.push({ role: 'user', content: userContent.length === 1 && userContent[0].type === 'text' ? prompt : userContent });
+
+        const body = { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 };
+        if (o.structured && !img && shouldUseJsonResponseFormat(o.model)) {
+          body.response_format = { type: 'json_object' };
+        }
         return {
           url: 'https://openrouter.ai/api/v1/chat/completions',
           headers: {
@@ -1338,7 +1397,7 @@
             'HTTP-Referer': 'https://jarvis.local',
             'X-Title': 'Jarvis PWA'
           },
-          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 }
+          body: body
         };
       },
       parseResponse: function (data) {
@@ -1350,19 +1409,21 @@
 
     ollama: {
       id: 'ollama', label: 'Ollama (локально)',
-      keyPlaceholder: 'Ключ не нужен', keyHint: 'ollama.com → ollama serve → ollama pull llama3.2',
+      keyPlaceholder: 'Ключ не нужен', keyHint: 'ollama.com → ollama serve → ollama pull llama3.3',
       description: 'Локальный сервер Ollama. Работает без интернета, ключ не нужен.',
-      models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma2', 'llava'],
+      models: ['llama3.3', 'llama3.2', 'qwen2.5', 'gemma3', 'phi4', 'mistral', 'deepseek-r1', 'llava'],
       supportsVision: false, noKey: true,
       requiresFolderId: false, requiresProjectId: false,
       buildRequest: function (prompt, img, mime, o) {
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
         messages.push({ role: 'user', content: prompt });
+        const body = { model: o.model, messages: messages, stream: false };
+        if (o.structured && !img) body.format = 'json';
         return {
           url: 'http://localhost:11434/v1/chat/completions',
           headers: { 'Content-Type': 'application/json' },
-          body: { model: o.model, messages: messages, stream: false }
+          body: body
         };
       },
       parseResponse: function (data) {
@@ -1382,9 +1443,6 @@
         'aliceai-llm-flash/latest',
         'yandexgpt-5-pro/latest',
         'yandexgpt-5-lite/latest',
-        'yandexgpt-4-turbo/latest',
-        'yandexgpt-4/latest',
-        'yandexgpt-lite/latest',
         'gpt-oss-20b/latest'
       ],
       supportsVision: false, noKey: false,
@@ -1394,6 +1452,10 @@
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
         messages.push({ role: 'user', content: prompt });
+        const body = { model: modelUri, messages: messages, max_tokens: 2048, temperature: 0.7 };
+        if (o.structured && !img && shouldUseJsonResponseFormat(o.model)) {
+          body.response_format = { type: 'json_object' };
+        }
         return {
           url: 'https://llm.api.cloud.yandex.net/v1/chat/completions',
           headers: {
@@ -1401,7 +1463,7 @@
             'Authorization': 'Api-Key ' + o.apiKey,
             'X-Folder-ID': o.folderId
           },
-          body: { model: modelUri, messages: messages, max_tokens: 2048, temperature: 0.7 }
+          body: body
         };
       },
       parseResponse: function (data) {
@@ -1431,10 +1493,14 @@
         const messages = [];
         if (o.systemPrompt) messages.push({ role: 'system', content: o.systemPrompt });
         messages.push({ role: 'user', content: prompt });
+        const body = { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 };
+        if (o.structured && !img && shouldUseJsonResponseFormat(o.model)) {
+          body.response_format = { type: 'json_object' };
+        }
         return {
           url: url,
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + o.apiKey },
-          body: { model: o.model, messages: messages, max_tokens: 2048, temperature: 0.7 }
+          body: body
         };
       },
       parseResponse: function (data) {
@@ -1449,11 +1515,13 @@
      19. ЕДИНЫЙ ВЫЗОВ ИИ
      ------------------------------------------------------------------------ */
 
-  async function callAI(prompt, imageBase64, imageMime) {
+  async function callAI(prompt, imageBase64, imageMime, opts) {
     const settings = state.settings;
     const providerId = settings.activeProvider || 'deepseek';
     const provider = AI_PROVIDERS[providerId];
     if (!provider) throw new Error('UNKNOWN_PROVIDER: ' + providerId);
+
+    const structured = !!(opts && opts.structured);
 
     const pSettings = (settings.providers && settings.providers[providerId]) || {};
     const apiKey = (pSettings.apiKey || '').trim();
@@ -1471,7 +1539,8 @@
       model: model,
       systemPrompt: settings.systemPrompt || '',
       folderId: folderId,
-      projectId: projectId
+      projectId: projectId,
+      structured: structured
     });
 
     try {
@@ -1502,7 +1571,7 @@
   }
 
   async function callAIStructured(prompt) {
-    const text = await callAI(prompt);
+    const text = await callAI(prompt, null, null, { structured: true });
     let cleaned = text.trim();
     cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
     try { return JSON.parse(cleaned); }
