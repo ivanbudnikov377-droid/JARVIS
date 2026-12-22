@@ -2,9 +2,9 @@
 <html lang="ru" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=5.0, user-scalable=yes">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#050809">
-  <meta name="description" content="Jarvis — автономный тактический HUD-ассистент. PWA с голосовым управлением, локальной базой данных и интеграцией с ИИ-провайдерами (DeepSeek, Gemini, Claude, OpenAI, OpenRouter, Ollama, Яндекс, MWS Cloud).">
+  <meta name="description" content="Jarvis — автономный тактический HUD-ассистент. PWA с голосовым управлением, локальной базой данных и интеграцией с ИИ-провайдерами.">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -22,78 +22,60 @@
 
 <body class="state-idle" data-tab="pulse">
 
-  <!-- ======================================================================
-       ФОНОВЫЙ ДУГОВОЙ РЕАКТОР (z-index: 1)
-       ====================================================================== -->
+  <!-- ФОНОВЫЙ РЕАКТОР -->
   <div id="reactor-bg" aria-hidden="true">
     <svg class="reactor-svg" viewBox="0 0 400 400" xmlns="http://www.w3.org/2000/svg" focusable="false">
       <defs>
         <radialGradient id="reactor-core-grad" cx="50%" cy="50%" r="50%">
-          <stop offset="0%"   stop-color="#8cff00" stop-opacity="0.90"/>
-          <stop offset="35%"  stop-color="#8cff00" stop-opacity="0.35"/>
-          <stop offset="70%"  stop-color="#8cff00" stop-opacity="0.08"/>
+          <stop offset="0%" stop-color="#8cff00" stop-opacity="0.90"/>
+          <stop offset="35%" stop-color="#8cff00" stop-opacity="0.35"/>
+          <stop offset="70%" stop-color="#8cff00" stop-opacity="0.08"/>
           <stop offset="100%" stop-color="#8cff00" stop-opacity="0.00"/>
         </radialGradient>
         <radialGradient id="reactor-core-grad-alarm" cx="50%" cy="50%" r="50%">
-          <stop offset="0%"   stop-color="#ff3b5c" stop-opacity="0.95"/>
-          <stop offset="35%"  stop-color="#ff3b5c" stop-opacity="0.40"/>
-          <stop offset="70%"  stop-color="#ff3b5c" stop-opacity="0.10"/>
+          <stop offset="0%" stop-color="#ff3b5c" stop-opacity="0.95"/>
+          <stop offset="35%" stop-color="#ff3b5c" stop-opacity="0.40"/>
+          <stop offset="70%" stop-color="#ff3b5c" stop-opacity="0.10"/>
           <stop offset="100%" stop-color="#ff3b5c" stop-opacity="0.00"/>
         </radialGradient>
       </defs>
-
       <g transform="translate(200 200)">
         <g class="reactor-ring ring-ticks">
-          <circle r="192" fill="none" stroke="currentColor"
-                  stroke-width="1" stroke-opacity="0.22" stroke-dasharray="1 8"/>
+          <circle r="192" fill="none" stroke="currentColor" stroke-width="1" stroke-opacity="0.22" stroke-dasharray="1 8"/>
           <g stroke="currentColor" stroke-width="1.5" stroke-opacity="0.55">
-            <line x1="0"    y1="-196" x2="0"    y2="-184"/>
-            <line x1="0"    y1="196"  x2="0"    y2="184"/>
-            <line x1="-196" y1="0"    x2="-184" y2="0"/>
-            <line x1="196"  y1="0"    x2="184"  y2="0"/>
-            <line x1="138"  y1="-138" x2="131"  y2="-131"/>
+            <line x1="0" y1="-196" x2="0" y2="-184"/>
+            <line x1="0" y1="196" x2="0" y2="184"/>
+            <line x1="-196" y1="0" x2="-184" y2="0"/>
+            <line x1="196" y1="0" x2="184" y2="0"/>
+            <line x1="138" y1="-138" x2="131" y2="-131"/>
             <line x1="-138" y1="-138" x2="-131" y2="-131"/>
-            <line x1="138"  y1="138"  x2="131"  y2="131"/>
-            <line x1="-138" y1="138"  x2="-131" y2="131"/>
+            <line x1="138" y1="138" x2="131" y2="131"/>
+            <line x1="-138" y1="138" x2="-131" y2="131"/>
           </g>
         </g>
       </g>
-
       <g transform="translate(200 200)">
         <g class="reactor-ring ring-mid">
-          <circle r="160" fill="none" stroke="currentColor"
-                  stroke-width="2" stroke-opacity="0.55" stroke-dasharray="48 24"/>
+          <circle r="160" fill="none" stroke="currentColor" stroke-width="2" stroke-opacity="0.55" stroke-dasharray="48 24"/>
         </g>
       </g>
-
       <g transform="translate(200 200)">
         <g class="reactor-ring ring-inner">
-          <circle r="118" fill="none" stroke="currentColor"
-                  stroke-width="3" stroke-opacity="0.85" stroke-dasharray="68 18"/>
+          <circle r="118" fill="none" stroke="currentColor" stroke-width="3" stroke-opacity="0.85" stroke-dasharray="68 18"/>
         </g>
       </g>
-
       <g transform="translate(200 200)">
         <g class="reactor-core-group">
           <circle r="95" fill="url(#reactor-core-grad)" class="reactor-core-glow"/>
-          <circle r="62" fill="none" stroke="currentColor"
-                  stroke-width="2" stroke-opacity="0.70"/>
-          <circle r="40" fill="none" stroke="currentColor"
-                  stroke-width="1.5" stroke-opacity="0.50"/>
-          <path d="M 20 -28 L 20 8 A 20 20 0 0 1 -20 8 L -20 -2"
-                fill="none" stroke="currentColor" stroke-width="5"
-                stroke-linecap="round" stroke-linejoin="round"/>
+          <circle r="62" fill="none" stroke="currentColor" stroke-width="2" stroke-opacity="0.70"/>
+          <circle r="40" fill="none" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.50"/>
+          <path d="M 20 -28 L 20 8 A 20 20 0 0 1 -20 8 L -20 -2" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
         </g>
       </g>
     </svg>
   </div>
 
-  <!-- ======================================================================
-       ОСНОВНОЙ КОНТЕЙНЕР ПРИЛОЖЕНИЯ (z-index: 2)
-       ====================================================================== -->
   <div id="app">
-
-    <!-- ВЕРХНИЙ ХЕДЕР -->
     <header id="app-header" class="glass-header">
       <div class="header-brand">
         <span class="brand-dot" aria-hidden="true"></span>
@@ -106,26 +88,22 @@
       </div>
     </header>
 
-    <!-- ОСНОВНОЙ КОНТЕНТ — 4 ВКЛАДКИ -->
     <main id="app-main">
 
-      <!-- ============================ ВКЛАДКА 1: ПУЛЬС ============================ -->
+      <!-- ПУЛЬС -->
       <section id="panel-pulse" class="tab-panel active" data-panel="pulse" role="tabpanel" aria-label="Пульс">
-
         <div class="subtabs" role="tablist" aria-label="Подвкладки Пульс">
           <button class="subtab-btn active" data-subtab="summary" role="tab" aria-selected="true">Сводка дня</button>
           <button class="subtab-btn" data-subtab="analytics" role="tab" aria-selected="false">Аналитика</button>
           <button class="subtab-btn" data-subtab="bottlenecks" role="tab" aria-selected="false">Узкие места</button>
         </div>
 
-        <!-- Подвкладка: Сводка дня -->
         <div class="subpanel active" data-subpanel="summary">
           <div class="summary-header">
             <h2 class="section-title">Сводка дня</h2>
             <button id="btn-voice-summary" class="small-action-btn" title="Озвучить сводку" aria-label="Озвучить сводку">🔊</button>
           </div>
 
-          <!-- Подсказка о ненастроенном API (показывается/скрывается через JS) -->
           <div id="api-setup-hint" class="api-setup-hint hidden" role="status">
             <div class="api-setup-hint-icon">⚠</div>
             <div class="api-setup-hint-body">
@@ -147,78 +125,107 @@
           </div>
 
           <button id="btn-new-project" class="action-btn">+ Новый проект / отдел</button>
-
           <div id="projects-list" class="projects-list" aria-live="polite"></div>
         </div>
 
-        <!-- Подвкладка: Аналитика -->
         <div class="subpanel" data-subpanel="analytics">
           <h2 class="section-title">Аналитика</h2>
           <div id="analytics-content" class="analytics-content"></div>
         </div>
 
-        <!-- Подвкладка: Узкие места -->
         <div class="subpanel" data-subpanel="bottlenecks">
           <h2 class="section-title">Узкие места</h2>
           <div id="bottlenecks-content" class="bottlenecks-content"></div>
         </div>
-
       </section>
 
-      <!-- ============================ ВКЛАДКА 2: ПЛАН ============================ -->
+      <!-- ПЛАН -->
       <section id="panel-plan" class="tab-panel" data-panel="plan" role="tabpanel" aria-label="План">
-
         <div class="subtabs" role="tablist" aria-label="Подвкладки План">
           <button class="subtab-btn active" data-subtab="tasks" role="tab" aria-selected="true">Список задач</button>
           <button class="subtab-btn" data-subtab="calendar" role="tab" aria-selected="false">Календарь</button>
           <button class="subtab-btn" data-subtab="meetings" role="tab" aria-selected="false">Встречи (CRM)</button>
         </div>
 
-        <!-- Подвкладка: Список задач -->
         <div class="subpanel active" data-subpanel="tasks">
-          <h2 class="section-title">Список задач</h2>
+          <div class="summary-header">
+            <h2 class="section-title">Список задач</h2>
+            <button id="btn-new-task" class="small-action-btn" title="Новая задача" aria-label="Новая задача">+</button>
+          </div>
+
+          <div class="tasks-toolbar">
+            <input type="text" id="tasks-search" class="tasks-search-input" placeholder="Поиск по задачам..." autocomplete="off" spellcheck="false">
+            <div class="tasks-filters">
+              <select id="tasks-filter-project" class="tasks-filter-select" title="Фильтр по проекту">
+                <option value="">Все проекты</option>
+              </select>
+              <select id="tasks-filter-priority" class="tasks-filter-select" title="Фильтр по приоритету">
+                <option value="">Любой приоритет</option>
+                <option value="high">Высокий</option>
+                <option value="medium">Средний</option>
+                <option value="low">Низкий</option>
+              </select>
+              <select id="tasks-filter-status" class="tasks-filter-select" title="Фильтр по статусу">
+                <option value="">Все</option>
+                <option value="active">Активные</option>
+                <option value="done">Выполненные</option>
+              </select>
+            </div>
+          </div>
+
           <div id="tasks-list" class="tasks-list" aria-live="polite"></div>
         </div>
 
-        <!-- Подвкладка: Календарь -->
         <div class="subpanel" data-subpanel="calendar">
           <h2 class="section-title">Календарь</h2>
           <div id="calendar-content" class="calendar-content"></div>
         </div>
 
-        <!-- Подвкладка: Встречи (CRM) -->
         <div class="subpanel" data-subpanel="meetings">
           <h2 class="section-title">Встречи (CRM)</h2>
           <div id="meetings-content" class="meetings-content"></div>
         </div>
-
       </section>
 
-      <!-- ============================ ВКЛАДКА 3: БАЗА ============================ -->
+      <!-- БАЗА -->
       <section id="panel-base" class="tab-panel" data-panel="base" role="tabpanel" aria-label="База">
-
         <div class="subtabs" role="tablist" aria-label="Подвкладки База">
           <button class="subtab-btn active" data-subtab="wiki" role="tab" aria-selected="true">Wiki-решения</button>
           <button class="subtab-btn" data-subtab="ideas" role="tab" aria-selected="false">Инкубатор идей</button>
         </div>
 
-        <!-- Подвкладка: Wiki-решения -->
         <div class="subpanel active" data-subpanel="wiki">
           <h2 class="section-title">Wiki-решения</h2>
           <div id="wiki-list" class="wiki-list" aria-live="polite"></div>
         </div>
 
-        <!-- Подвкладка: Инкубатор идей -->
         <div class="subpanel" data-subpanel="ideas">
           <h2 class="section-title">Инкубатор идей</h2>
           <div id="ideas-list" class="ideas-list" aria-live="polite"></div>
         </div>
-
       </section>
 
-      <!-- ============================ ВКЛАДКА 4: СИСТЕМА ============================ -->
-      <section id="panel-system" class="tab-panel" data-panel="system" role="tabpanel" aria-label="Система">
+      <!-- ЧАТ -->
+      <section id="panel-chat" class="tab-panel" data-panel="chat" role="tabpanel" aria-label="Чат">
+        <div class="summary-header">
+          <h2 class="section-title">Чат с Jarvis</h2>
+          <button id="btn-chat-clear" class="small-action-btn" title="Очистить чат" aria-label="Очистить чат">🗑</button>
+        </div>
 
+        <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+        <div class="chat-input-row">
+          <button id="btn-chat-attach" class="dock-btn dock-btn-icon" title="Прикрепить файл" aria-label="Прикрепить файл">📎</button>
+          <button id="btn-chat-voice" class="dock-btn dock-btn-icon" title="Диктовать" aria-label="Диктовать">🎙</button>
+          <input type="text" id="chat-input" class="chat-input" placeholder="Напишите Джарвису..." autocomplete="off" spellcheck="true">
+          <button id="btn-chat-send" class="action-btn chat-send-btn" title="Отправить" aria-label="Отправить">➤</button>
+        </div>
+
+        <input type="file" id="input-chat-file" accept="*/*" multiple hidden>
+      </section>
+
+      <!-- СИСТЕМА -->
+      <section id="panel-system" class="tab-panel" data-panel="system" role="tabpanel" aria-label="Система">
         <div class="subtabs" role="tablist" aria-label="Подвкладки Система">
           <button class="subtab-btn active" data-subtab="api" role="tab" aria-selected="true">
             Мозги и API
@@ -228,7 +235,6 @@
           <button class="subtab-btn" data-subtab="backup" role="tab" aria-selected="false">Логи и Бэкап</button>
         </div>
 
-        <!-- Подвкладка: Мозги и API -->
         <div class="subpanel active" data-subpanel="api">
           <h2 class="section-title">Мозги и API</h2>
 
@@ -262,13 +268,18 @@
             <p class="hint" id="model-hint"></p>
           </div>
 
-          <!-- Кнопка проверки подключения + результат -->
           <div class="form-group">
-            <button id="btn-test-connection" type="button" class="action-btn action-btn-test">
-              🔌 Проверить подключение
-            </button>
+            <button id="btn-test-connection" type="button" class="action-btn action-btn-test">🔌 Проверить подключение</button>
             <div id="test-connection-result" class="test-connection-result hidden" role="status" aria-live="polite"></div>
             <p class="hint">Отправит короткий тестовый запрос к провайдеру. Тратит минимум токенов.</p>
+          </div>
+
+          <div class="form-group">
+            <label for="select-theme">Тема оформления</label>
+            <select id="select-theme">
+              <option value="dark">Тёмно-лаймовая</option>
+              <option value="pink">Чёрно-розовая</option>
+            </select>
           </div>
 
           <div class="form-group">
@@ -278,9 +289,16 @@
 
           <div class="form-group">
             <label for="select-voice">Голос озвучивания</label>
-            <select id="select-voice">
-              <option value="">— По умолчанию —</option>
-            </select>
+            <select id="select-voice"><option value="">— По умолчанию —</option></select>
+          </div>
+
+          <div class="form-group toggle-group">
+            <label class="toggle">
+              <input type="checkbox" id="toggle-voice-enabled">
+              <span class="toggle-slider"></span>
+              <span class="toggle-text">Озвучка ответов Jarvis</span>
+            </label>
+            <p class="hint">Если выключено, Jarvis не произносит ответы голосом.</p>
           </div>
 
           <div class="form-group toggle-group">
@@ -301,10 +319,43 @@
             <p class="hint">Отключает фоновые анимации реактора для экономии заряда батареи.</p>
           </div>
 
-          <button id="btn-save-settings" class="action-btn action-btn-primary">Сохранить настройки</button>
+          <div class="form-group toggle-group">
+            <label class="toggle">
+              <input type="checkbox" id="toggle-noise-suppression">
+              <span class="toggle-slider"></span>
+              <span class="toggle-text">Шумоподавление при записи</span>
+            </label>
+            <p class="hint">Запрашивает микрофон с noiseSuppression/echoCancellation/autoGainControl. Влияет на запись голосовых и частично на распознавание (зависит от браузера).</p>
+          </div>
+
+          <div class="form-group toggle-group">
+            <label class="toggle">
+              <input type="checkbox" id="toggle-auto-check">
+              <span class="toggle-slider"></span>
+              <span class="toggle-text">Автопроверка ИИ при запуске</span>
+            </label>
+            <p class="hint">При старте приложения отправит минимальный тестовый запрос к активному провайдеру.</p>
+          </div>
+
+          <div class="form-group toggle-group">
+            <label class="toggle">
+              <input type="checkbox" id="toggle-reminders">
+              <span class="toggle-slider"></span>
+              <span class="toggle-text">Напоминания о дедлайнах и встречах</span>
+            </label>
+            <p class="hint">Локальные уведомления, пока приложение открыто или вкладка в фоне. Для фоновых push при закрытой PWA нужен сервер.</p>
+          </div>
+
+          <div class="form-group">
+            <label for="input-reminder-minutes">За сколько минут предупреждать</label>
+            <input type="number" id="input-reminder-minutes" min="1" max="1440" value="15">
+          </div>
+
+          <button id="btn-enable-notifications" type="button" class="action-btn">🔔 Разрешить уведомления</button>
+
+          <button id="btn-save-settings" class="action-btn action-btn-primary" style="margin-top:12px">Сохранить настройки</button>
         </div>
 
-        <!-- Подвкладка: Отделы и Теги -->
         <div class="subpanel" data-subpanel="tags">
           <h2 class="section-title">Отделы и Теги</h2>
           <div id="tags-list" class="tags-list" aria-live="polite"></div>
@@ -314,33 +365,26 @@
           </div>
         </div>
 
-        <!-- Подвкладка: Логи и Бэкап -->
         <div class="subpanel" data-subpanel="backup">
           <h2 class="section-title">Логи и Бэкап</h2>
-
           <div class="backup-controls">
             <button id="btn-export-json" class="action-btn">⬇ Скачать JSON-бэкап</button>
             <button id="btn-import-json" class="action-btn">⬆ Восстановить из JSON</button>
             <input type="file" id="input-import-json" accept=".json,application/json" hidden>
           </div>
-
           <div class="logs-section">
             <h3 class="subsection-title">Логи системы</h3>
             <div id="logs-content" class="logs-content" aria-live="polite"></div>
           </div>
         </div>
-
       </section>
 
     </main>
 
-    <!-- ======================================================================
-         НИЖНИЙ ДОК-БАР
-         ====================================================================== -->
     <nav id="bottom-dock" class="glass-dock" aria-label="Основная навигация">
-
       <div class="dock-input-row">
         <button id="btn-camera" class="dock-btn dock-btn-icon" aria-label="Камера / загрузка фото" title="Камера / фото">📷</button>
+        <button id="btn-file" class="dock-btn dock-btn-icon" aria-label="Загрузить файл" title="Файл">📎</button>
         <button id="btn-voice" class="dock-btn dock-btn-voice" aria-label="Голосовая активация Jarvis">
           <span class="voice-icon" aria-hidden="true">🎙</span>
           <span class="voice-label">ГОЛОС / JARVIS</span>
@@ -352,16 +396,13 @@
         <button class="tab-btn active" data-tab="pulse" role="tab" aria-selected="true">Пульс</button>
         <button class="tab-btn" data-tab="plan" role="tab" aria-selected="false">План</button>
         <button class="tab-btn" data-tab="base" role="tab" aria-selected="false">База</button>
+        <button class="tab-btn" data-tab="chat" role="tab" aria-selected="false">Чат</button>
         <button class="tab-btn" data-tab="system" role="tab" aria-selected="false">Система</button>
       </div>
-
     </nav>
+  </div>
 
-  </div><!-- /#app -->
-
-  <!-- ======================================================================
-       ОВЕРЛЕЙ: ДЕТАЛЬНЫЙ ЭКРАН ПРОЕКТА
-       ====================================================================== -->
+  <!-- ДЕТАЛЬНЫЙ ЭКРАН ПРОЕКТА -->
   <div id="project-detail" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="project-detail-title">
     <div class="overlay-content glass">
       <div class="overlay-header">
@@ -373,22 +414,19 @@
     </div>
   </div>
 
-  <!-- ======================================================================
-       ШТОРКА: БРИФИНГ ЗА 5 МИНУТ
-       ====================================================================== -->
+  <!-- БРИФИНГ -->
   <div id="briefing-drawer" class="briefing-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="briefing-title">
     <div class="briefing-content glass">
       <div class="briefing-header">
         <h2 id="briefing-title" class="briefing-title">⚡ Брифинг за 5 минут</h2>
+        <button id="btn-briefing-voice" class="briefing-close" aria-label="Озвучить брифинг" title="Озвучить">🔊</button>
         <button id="btn-briefing-close" class="briefing-close" aria-label="Закрыть брифинг">×</button>
       </div>
       <div id="briefing-body" class="briefing-body"></div>
     </div>
   </div>
 
-  <!-- ======================================================================
-       МОДАЛЬНОЕ ОКНО: РУЧНОЙ ВВОД / СОЗДАНИЕ ПРОЕКТА
-       ====================================================================== -->
+  <!-- МОДАЛКА -->
   <div id="modal-input" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-content glass">
       <div class="modal-header">
@@ -396,11 +434,12 @@
         <button type="button" id="btn-modal-close" class="modal-close" aria-label="Закрыть">×</button>
       </div>
 
+      <!-- Ручной ввод -->
       <form id="form-manual-input" class="modal-form hidden" novalidate>
         <div class="form-group">
           <label for="textarea-manual">Введите текст / задачу для Jarvis</label>
-          <textarea id="textarea-manual" rows="4" spellcheck="true"
-                    placeholder="Например: Завтра в 10:00 встреча с Ивановым, обсудить запуск продукта. Подготовить презентацию к четвергу."></textarea>
+          <textarea id="textarea-manual" rows="4" spellcheck="true" placeholder="Например: Завтра в 10:00 встреча с Ивановым, обсудить запуск продукта."></textarea>
+          <button type="button" id="btn-manual-voice" class="action-btn" style="margin-top:6px">🎙 Диктовать</button>
         </div>
         <div class="modal-actions">
           <button type="button" id="btn-manual-cancel" class="btn-secondary">Отмена</button>
@@ -408,40 +447,70 @@
         </div>
       </form>
 
+      <!-- Новый проект -->
       <form id="form-new-project" class="modal-form hidden" novalidate>
         <div class="form-group">
           <label for="input-project-name">Название проекта / отдела</label>
-          <input type="text" id="input-project-name" required maxlength="120"
-                 placeholder="Например: Запуск продукта X">
+          <input type="text" id="input-project-name" required maxlength="120" placeholder="Например: Запуск продукта X">
+          <button type="button" id="btn-project-voice" class="action-btn" style="margin-top:6px">🎙 Диктовать</button>
         </div>
         <div class="form-group">
           <label for="input-project-dept">Отдел / тег</label>
-          <input type="text" id="input-project-dept" maxlength="80"
-                 placeholder="Маркетинг, Разработка, Продажи...">
+          <input type="text" id="input-project-dept" maxlength="80" placeholder="Маркетинг, Разработка, Продажи...">
         </div>
         <div class="form-group">
           <label for="textarea-project-desc">Описание</label>
-          <textarea id="textarea-project-desc" rows="3" maxlength="500"
-                    placeholder="Краткое описание целей и контекста проекта"></textarea>
+          <textarea id="textarea-project-desc" rows="3" maxlength="500" placeholder="Краткое описание целей и контекста проекта"></textarea>
         </div>
         <div class="modal-actions">
           <button type="button" id="btn-project-cancel" class="btn-secondary">Отмена</button>
           <button type="submit" class="btn-primary">Создать</button>
         </div>
       </form>
+
+      <!-- Задача -->
+      <form id="form-task-edit" class="modal-form hidden" novalidate>
+        <input type="hidden" id="input-task-id">
+        <div class="form-group">
+          <label for="input-task-title">Название задачи</label>
+          <input type="text" id="input-task-title" required maxlength="500" placeholder="Например: Подготовить презентацию">
+        </div>
+        <div class="form-group">
+          <label for="select-task-project">Проект</label>
+          <select id="select-task-project"><option value="">— Без проекта —</option></select>
+        </div>
+        <div class="form-group">
+          <label for="select-task-priority">Приоритет</label>
+          <select id="select-task-priority">
+            <option value="low">Низкий</option>
+            <option value="medium" selected>Средний</option>
+            <option value="high">Высокий</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="input-task-deadline">Дедлайн (опционально)</label>
+          <input type="datetime-local" id="input-task-deadline">
+        </div>
+        <div class="form-group">
+          <label for="textarea-task-tip">Совет Джарвиса (опционально)</label>
+          <textarea id="textarea-task-tip" rows="3" placeholder="По одному шагу на строку"></textarea>
+        </div>
+        <div class="modal-actions modal-actions-task">
+          <button type="button" id="btn-task-delete" class="danger-btn" style="display:none;margin-right:auto">🗑 Удалить</button>
+          <button type="button" id="btn-task-cancel" class="btn-secondary">Отмена</button>
+          <button type="submit" class="btn-primary">Сохранить</button>
+        </div>
+      </form>
     </div>
   </div>
 
-  <!-- КОНТЕЙНЕР ТОСТОВ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <!-- СКРЫТЫЙ INPUT ДЛЯ КАМЕРЫ -->
   <input type="file" id="input-camera" accept="image/*" capture="environment" hidden>
+  <input type="file" id="input-file" accept="*/*" multiple hidden>
 
-  <!-- СКРИПТЫ -->
   <script src="./audio-engine.js"></script>
   <script src="./storage.js"></script>
   <script src="./app.js"></script>
-
 </body>
 </html>
