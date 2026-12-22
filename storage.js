@@ -1,6 +1,6 @@
 /* ==========================================================================
    JARVIS PWA — storage.js
-   Файл 6/7 (актуализированы модели DeepSeek: deepseek-flash / deepseek-v4-pro)
+   Файл 6/7 (обновлён: чат, новые настройки, темы, напоминания)
    ========================================================================== */
 
 'use strict';
@@ -20,6 +20,7 @@
     'wiki',
     'ideas',
     'tags',
+    'chat',
     'logs'
   ];
 
@@ -32,6 +33,7 @@
   const LS_META_KEY = 'jarvis_ls_meta';
 
   const MAX_LOGS = 300;
+  const MAX_CHAT = 500;
 
   const DEFAULT_SETTINGS = {
     activeProvider: 'deepseek',
@@ -51,9 +53,14 @@
       'задачами и встречами. Предлагай конкретные пошаговые решения. ' +
       'Если задача неясна — задай один уточняющий вопрос.',
     voiceURI: '',
+    voiceEnabled: true,
     anonymize: true,
     powerSave: false,
-    voiceEnabled: true
+    theme: 'dark',
+    autoCheck: true,
+    noiseSuppression: true,
+    remindersEnabled: true,
+    reminderMinutes: 15
   };
 
   /* Устаревшие модели DeepSeek → актуальные (декабрь 2026) */
@@ -125,6 +132,7 @@
               if (name === 'tasks') store.createIndex('projectId', 'projectId', { unique: false });
               if (name === 'meetings') store.createIndex('projectId', 'projectId', { unique: false });
               if (name === 'logs') store.createIndex('time', 'time', { unique: false });
+              if (name === 'chat') store.createIndex('time', 'time', { unique: false });
             }
           });
           if (!d.objectStoreNames.contains(SETTINGS_STORE)) {
@@ -344,7 +352,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     8. НАСТРОЙКИ (с миграцией устаревших моделей DeepSeek)
+     8. НАСТРОЙКИ (с миграцией устаревших полей и моделей DeepSeek)
      ------------------------------------------------------------------------ */
 
   async function getSettings() {
@@ -403,6 +411,17 @@
       log('Настройки мигрированы:', oldProvider, '/', migratedModel);
     }
 
+    /* --- Нормализация новых полей (тема, напоминания и т.д.) --- */
+    if (merged.theme !== 'dark' && merged.theme !== 'pink') merged.theme = 'dark';
+    if (typeof merged.autoCheck !== 'boolean') merged.autoCheck = true;
+    if (typeof merged.noiseSuppression !== 'boolean') merged.noiseSuppression = true;
+    if (typeof merged.remindersEnabled !== 'boolean') merged.remindersEnabled = true;
+    if (typeof merged.reminderMinutes !== 'number' || !isFinite(merged.reminderMinutes)) {
+      merged.reminderMinutes = 15;
+    } else {
+      merged.reminderMinutes = Math.max(1, Math.min(1440, Math.round(merged.reminderMinutes)));
+    }
+
     return merged;
   }
 
@@ -419,7 +438,6 @@
       });
     }
 
-    /* Нормализуем модель DeepSeek перед сохранением */
     if (merged.providers.deepseek && merged.providers.deepseek.model) {
       merged.providers.deepseek.model = normalizeDeepseekModel(merged.providers.deepseek.model);
     }
@@ -505,7 +523,62 @@
   }
 
   /* ------------------------------------------------------------------------
-     11. ОБЕЗЛИЧИВАНИЕ
+     11. ЧАТ
+     ------------------------------------------------------------------------ */
+
+  /**
+   * Возвращает все сообщения чата, отсортированные по времени (старые → новые).
+   */
+  async function getChatMessages() {
+    try {
+      const all = await getAll('chat');
+      all.sort((a, b) => (a.time || 0) - (b.time || 0));
+      return all;
+    } catch (e) { return []; }
+  }
+
+  /**
+   * Добавляет сообщение в чат.
+   * @param {Object} msg — { role: 'user'|'assistant'|'system', text, attachments?, meta? }
+   */
+  async function appendChatMessage(msg) {
+    const entry = {
+      id: genId(),
+      time: Date.now(),
+      role: msg && msg.role ? String(msg.role) : 'user',
+      text: msg && msg.text !== undefined ? String(msg.text) : '',
+      attachments: msg && Array.isArray(msg.attachments) ? msg.attachments : [],
+      meta: msg && msg.meta ? msg.meta : {}
+    };
+
+    try {
+      await put('chat', entry);
+
+      /* Обрезка старых сообщений */
+      const all = await getAll('chat');
+      if (all.length > MAX_CHAT) {
+        all.sort((a, b) => (a.time || 0) - (b.time || 0));
+        const excess = all.slice(0, all.length - MAX_CHAT);
+        for (const item of excess) await remove('chat', item.id);
+      }
+    } catch (e) {
+      log('appendChatMessage error', e);
+    }
+    return entry;
+  }
+
+  async function clearChat() {
+    try {
+      await clear('chat');
+      return true;
+    } catch (e) {
+      log('clearChat error', e);
+      return false;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     12. ОБЕЗЛИЧИВАНИЕ
      ------------------------------------------------------------------------ */
 
   function anonymizeText(text) {
@@ -524,13 +597,13 @@
   }
 
   /* ------------------------------------------------------------------------
-     12. БЭКАП
+     13. БЭКАП
      ------------------------------------------------------------------------ */
 
   async function exportBackup() {
     const backup = {
       format: 'jarvis-backup',
-      version: 3,
+      version: 4,
       exportedAt: nowISO(),
       settings: await getSettings(),
       data: {}
@@ -562,7 +635,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     13. ДЕМО-ДАННЫЕ
+     14. ДЕМО-ДАННЫЕ
      ------------------------------------------------------------------------ */
 
   async function seedDemoData() {
@@ -757,7 +830,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     14. ИНИЦИАЛИЗАЦИЯ
+     15. ИНИЦИАЛИЗАЦИЯ
      ------------------------------------------------------------------------ */
 
   async function init() {
@@ -800,7 +873,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     15. ОЧИСТКА
+     16. ОЧИСТКА
      ------------------------------------------------------------------------ */
 
   async function clearAll(includeSettings) {
@@ -815,7 +888,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     16. ПУБЛИЧНЫЙ API
+     17. ПУБЛИЧНЫЙ API
      ------------------------------------------------------------------------ */
 
   const JarvisStorage = {
@@ -831,6 +904,8 @@
     getMeta, setMeta,
 
     addLog, getLogs,
+
+    getChatMessages, appendChatMessage, clearChat,
 
     anonymizeText,
 
