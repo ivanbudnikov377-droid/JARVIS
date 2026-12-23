@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Jarvis — тактический HUD-ассистент",
   "short_name": "Jarvis",
-  "description": "Автономный PWA-ассистент с HUD-интерфейсом, голосовым управлением, локальной базой знаний и интеграцией с Google Gemini API.",
+  "description": "Автономный PWA-ассистент с HUD-интерфейсом, голосовым управлением, локальной базой знаний, time-tracking и интеграцией с ИИ-провайдерами.",
   "lang": "ru",
   "dir": "ltr",
   "start_url": "./index.html",
@@ -17,7 +17,31 @@
   "launch_handler": {
     "client_mode": "focus-existing"
   },
-    "icons": [
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
     {
       "src": "./icon.svg",
       "sizes": "any",
@@ -29,6 +53,47 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Новая задача",
+      "short_name": "Задача",
+      "description": "Быстро создать задачу",
+      "url": "./index.html?action=new-task",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Чат с Jarvis",
+      "short_name": "Чат",
+      "description": "Открыть чат с ИИ-ассистентом",
+      "url": "./index.html?action=chat",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Брифинг 5 минут",
+      "short_name": "Брифинг",
+      "description": "Показать ближайшую встречу и итоги",
+      "url": "./index.html?action=briefing",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }
